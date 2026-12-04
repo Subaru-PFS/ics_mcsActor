@@ -93,6 +93,26 @@ class CentroidTestCase(unittest.TestCase):
         self.assertTrue(np.all(spots['y2'] > 1.4 * spots['x2']))
         self.assertLess(np.abs(spots['xy']).max(), 0.1)
 
+    def testFluxIsApertureSum(self):
+        """The flux is the sum of the image within the aperture of each centroid."""
+        positions = gridPositions(seed=2)
+        image = np.zeros(SHAPE, dtype='<i4')
+        addSpots(image, positions)
+        spots = find(image, aperture=10.0)
+
+        np.testing.assert_array_equal(spots['flux'], centroid.apertureFlux(image, spots['x'], spots['y'], 10.0))
+        np.testing.assert_allclose(spots['flux'], 2 * np.pi * 2.0 ** 2 * 5000.0, rtol=2e-3)
+        small = find(image, aperture=2.5)
+        np.testing.assert_array_equal(small['flux'], centroid.apertureFlux(image, small['x'], small['y'], 2.5))
+
+    def testNoFluxWithoutAperture(self):
+        """No aperture, no flux."""
+        image = np.zeros(SHAPE, dtype='<i4')
+        addSpots(image, gridPositions(seed=3))
+
+        self.assertTrue(np.all(np.isnan(find(image)['flux'])))
+        self.assertTrue(np.all(np.isnan(find(image, aperture=0.0)['flux'])))
+
     def testBothAxesConverge(self):
         """A spot symmetric in x and lopsided in y is iterated until y has settled too."""
         positions = gridPositions(seed=9, jitterX=0.0)
@@ -233,6 +253,12 @@ class MergeTestCase(unittest.TestCase):
         addSpots(image, gridPositions(seed=13))
 
         self.assertTrue(np.all(np.isnan(find(image)['back'])))
+
+    def testApertureByKeyword(self):
+        """The aperture cannot be given in place of another argument."""
+        image = np.zeros((200, 200), dtype='<i4')
+        with self.assertRaises(TypeError):
+            centroid.centroid_only(image, 4, 9, 50, 50, 14, 14, 10, 20, 0, 10.0)
 
 
 if __name__ == '__main__':

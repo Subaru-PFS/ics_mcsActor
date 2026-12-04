@@ -215,5 +215,55 @@ class SmoothBackgroundTestCase(unittest.TestCase):
             centroid.smoothDeviation(background['mesh'], background['meshLevel'], (100, 80), x, y)
 
 
+class ApertureFluxTestCase(unittest.TestCase):
+
+    def expected(self, image, x, y, radius):
+        """Sum of the pixels whose centre is within radius of (x, y), with numpy."""
+        rows, cols = np.mgrid[:image.shape[0], :image.shape[1]]
+        return float(image[(cols - x) ** 2 + (rows - y) ** 2 <= radius ** 2].sum())
+
+    def testSumsPixelsWithinRadius(self):
+        """The flux is the sum of the pixels whose centre lies within the radius, the limit included."""
+        rng = np.random.default_rng(seed=7)
+        image = rng.integers(-50, high=500, size=(80, 120)).astype('<i4')
+        x = np.array([30.0, 41.37, 60.5, 90.49, 25.0])
+        y = np.array([40.0, 20.81, 33.5, 50.02, 25.0])
+        for radius in (3.0, 8.0, 10.0, 5.0):
+            flux = centroid.apertureFlux(image, x, y, radius)
+
+            np.testing.assert_allclose(flux, [self.expected(image, a, b, radius) for a, b in zip(x, y)])
+
+    def testNoFluxOffTheImage(self):
+        """A position that is not on the image, or such that a pixel centred within the square bounding its aperture
+        is off it, gets NaN."""
+        image = np.ones((60, 80), dtype='<i4')
+        x = np.array([np.nan, 40.0, 4.0, 76.0, 40.0, 40.0, 1e12, -1e12, 40.0, 5.0])
+        y = np.array([30.0, np.inf, 30.0, 30.0, 4.0, 56.0, 30.0, 30.0, -1e300, 5.0])
+        flux = centroid.apertureFlux(image, x, y, 5.0)
+
+        self.assertTrue(np.all(np.isnan(flux[:9])))
+        self.assertEqual(flux[9], self.expected(image, 5.0, 5.0, 5.0))
+
+    def testApertureNearTheEdge(self):
+        """An aperture whose pixels are all on the image is summed, however near the edge its centre is."""
+        image = np.ones((60, 80), dtype='<i4')
+        x, y = np.array([4.4, 74.6, 40.0, 75.6]), np.array([30.0, 30.0, 54.5, 30.0])
+        flux = centroid.apertureFlux(image, x, y, 5.0)
+
+        np.testing.assert_array_equal(flux[:3], [self.expected(image, a, b, 5.0) for a, b in zip(x[:3], y[:3])])
+        self.assertTrue(np.isnan(flux[3]))
+
+    def testRadiusRefused(self):
+        """A radius that is not positive and finite is refused."""
+        for radius in (0.0, -3.0, np.nan, np.inf):
+            with self.assertRaises(ValueError):
+                centroid.apertureFlux(np.ones((60, 80), dtype='<i4'), np.array([40.0]), np.array([30.0]), radius)
+
+    def testPositionsMustPair(self):
+        """As many x as y."""
+        with self.assertRaises(ValueError):
+            centroid.apertureFlux(np.ones((60, 80), dtype='<i4'), np.zeros(3), np.zeros(2), 5.0)
+
+
 if __name__ == '__main__':
     unittest.main()

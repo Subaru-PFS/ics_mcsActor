@@ -1,5 +1,5 @@
-/* Background of an image: a smooth background and the level of each column, their subtraction, and the noise
-   of what is left. */
+/* Background of an image: a smooth background and the level of each column, their subtraction, the noise of
+   what is left, and the flux of spots on the result. */
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -681,4 +681,59 @@ int subtractColumnLevels(int *image, int n_x, int n_y, const double *levels)
   overRanges(subtractLevelRows, &job, n_y);
   free(rounded);
   return 0;
+}
+
+double apertureSum(const int *image, int n_x, int n_y, double x, double y, double radius)
+{
+  /*
+    Sum of the pixels whose centre lies within radius of (x, y), pixel (i, j) being centred on x = i, y = j.
+    The image is taken to have no background. NaN when the position is not on the image, the square of
+    pixels from ceil(x - radius) to floor(x + radius), and the same along y, is not either, or the radius is not
+    positive; a radius under 1/sqrt(2) pixel may hold no pixel, and then gives 0.
+  */
+
+  const double radius2 = radius * radius;
+  double sum = 0.;
+  int i, j;
+
+  if(!(x >= 0 && x <= n_x - 1 && y >= 0 && y <= n_y - 1 && radius > 0 && radius < n_x + n_y))
+    {
+      return NAN;
+    }
+
+  /* the pixels whose centre can lie within radius */
+  const int i0 = (int)ceil(x - radius), i1 = (int)floor(x + radius);
+  const int j0 = (int)ceil(y - radius), j1 = (int)floor(y + radius);
+
+  if(i0 < 0 || i1 >= n_x || j0 < 0 || j1 >= n_y)
+    {
+      return NAN;
+    }
+
+  for(j = j0; j <= j1; j++)
+    {
+      const int *row = image + (long)j * n_x;
+      const double dy2 = (j - y) * (j - y);
+      for(i = i0; i <= i1; i++)
+	{
+	  if((i - x) * (i - x) + dy2 <= radius2)
+	    {
+	      sum += row[i];
+	    }
+	}
+    }
+  return sum;
+}
+
+void apertureFlux(const int *image, int n_x, int n_y, const double *x, const double *y, int n, double radius,
+                  double *flux)
+{
+  /* apertureSum at each of the n positions */
+
+  int k;
+
+  for(k = 0; k < n; k++)
+    {
+      flux[k] = apertureSum(image, n_x, n_y, x[k], y[k], radius);
+    }
 }

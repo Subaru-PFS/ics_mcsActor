@@ -28,9 +28,11 @@ All steps work on an int32 copy of the frame; the frame written to the PFSC file
 4. **Centroid.** The windowed centroid (`fwhmx`, `fwhmy`, `boxCent`, `maxIt`) from the centre of each region,
    iterated until both axes move by less than 1e-4 pixel. Of spots closer than `boxFind` + 1 pixels, the one
    with the highest peak is kept.
+5. **Flux.** The sum of the pixels whose centre lies within `aperture` pixels of the centroid, after steps 1
+   and 2, and its statistical error.
 
-The parameters are the `centroidParams` of pfs_instdata `config/actors/mcs.yaml`: `findSigmaBckSub` 20.
-`findSigma` is the bench camera's alone.
+The parameters are the `centroidParams` of pfs_instdata `config/actors/mcs.yaml`: `findSigmaBckSub` 20,
+`aperture` 10. `findSigma` is the bench camera's alone.
 
 ## The columns of mcs_data
 
@@ -40,7 +42,8 @@ The parameters are the `centroidParams` of pfs_instdata `config/actors/mcs.yaml`
 | `mcs_second_moment_*_pix` | second moments of the region's pixels, weighted by their values after steps 1 and 2 |
 | `peakvalue` | highest raw pixel within 3 pixels of the centroid along each axis, ADU |
 | `bgvalue` | background subtracted at the centroid: the level of its column plus the deviation of the smooth background, ADU |
-| `flux`, `fluxerr` | empty unless `doPhot` is given: sep photometry of the raw frame |
+| `flux` | sum within `aperture` pixels of the centroid, above the background, ADU; empty when a pixel centred within the square bounding the aperture is off the frame |
+| `fluxerr` | noise of an area of pi `aperture`^2 pixels and photon noise of the flux (gain 2.24 e-/ADU), in quadrature, ADU |
 
 ## Known limits
 
@@ -49,6 +52,11 @@ The parameters are the `centroidParams` of pfs_instdata `config/actors/mcs.yaml`
   most of their rows, since the noise is a root mean square over the columns.
 - Block medians of integer pixels can step by one ADU between blocks; the smooth background then takes
   off a deviation of one ADU, which the column levels absorb.
+- The column levels include the light of the spots in each column, 0.2 to 0.3 ADU on average and up to 3 ADU
+  on a frame of 2,400 fibres, so the fluxes are low by about 0.15 %, about one `fluxerr`, by an amount that
+  changes with the positions of the other spots in the same columns.
+- The background is subtracted in whole ADU; the rounding left in an aperture of 10 pixels has a standard
+  deviation of about 75 ADU over the frame, and is not in `fluxerr`.
 - The windowed centroid stops after `maxIt` iterations, and its window stays where the region put it; a spot
   that needs more iterations is measured where it stopped, and nothing flags it.
 - `centSigma` sets the `centThresh` the actor reports, but the detection uses `findThresh` alone.

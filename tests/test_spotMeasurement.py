@@ -1,14 +1,31 @@
-"""Background, thresholds and peaks of the spots of synthetic frames."""
+"""Background, thresholds, peaks and fluxes of the spots of synthetic frames."""
 import unittest
 
 import numpy as np
 
 import mcsActor.mcsRoutines.spotMeasurement as spotMeasurement
+import mcsActor.windowedCentroid.centroid as centroid
 import backgroundReference as reference
 from test_centroid import SHAPE, addSpots, gridPositions
 
 CENT_PARMS = dict(fwhmx=4, fwhmy=9, boxFind=14, boxCent=14, nmin=10, maxIt=20, findSigma=25, findSigmaBckSub=20,
                   centSigma=30, aperture=10)
+
+
+class FluxErrorTestCase(unittest.TestCase):
+
+    def testBackgroundAndPhotonNoise(self):
+        """Pixel noise over the aperture area and photon noise of the flux add in quadrature."""
+        error = spotMeasurement.fluxError(np.array([0.0, 22400.0]), 5.0, 10.0, 2.24)
+
+        np.testing.assert_allclose(error, [np.sqrt(np.pi * 100 * 25), np.sqrt(np.pi * 100 * 25 + 10000)])
+
+    def testNegativeAndMissingFlux(self):
+        """A negative flux has no photon noise; no flux, no error."""
+        error = spotMeasurement.fluxError(np.array([-500.0, np.nan]), 5.0, 10.0, 2.24)
+
+        self.assertAlmostEqual(error[0], np.sqrt(np.pi * 100 * 25))
+        self.assertTrue(np.isnan(error[1]))
 
 
 class RawPeakTestCase(unittest.TestCase):
@@ -34,18 +51,18 @@ class SpotArrayTestCase(unittest.TestCase):
 
     def testColumns(self):
         """One row per spot, in the order of SPOT_COLUMNS, numbered from 1."""
-        dtype = [(name, '<f8') for name in ('x', 'y', 'x2', 'y2', 'peak', 'xy', 'back')]
-        spots = np.array([(1., 2., 3., 4., 5., 6., 7.), (11., 12., 13., 14., 15., 16., 17.)], dtype=dtype)
-        points = spotMeasurement.spotArray(spots, 1795.0, np.array([100., 200.]))
+        dtype = [(name, '<f8') for name in ('x', 'y', 'x2', 'y2', 'peak', 'xy', 'back', 'flux')]
+        spots = np.array([(1., 2., 3., 4., 5., 6., 7., 8.), (11., 12., 13., 14., 15., 16., 17., 18.)], dtype=dtype)
+        points = spotMeasurement.spotArray(spots, 1795.0, np.array([100., 200.]), np.array([0.5, 0.6]))
 
         self.assertEqual(len(spotMeasurement.SPOT_COLUMNS), points.shape[1])
-        np.testing.assert_array_equal(points, [[1, 1., 2., 3., 4., 6., 1795., 100., np.nan, np.nan],
-                                               [2, 11., 12., 13., 14., 16., 1795., 200., np.nan, np.nan]])
+        np.testing.assert_array_equal(points, [[1, 1., 2., 3., 4., 6., 1795., 100., 8., 0.5],
+                                               [2, 11., 12., 13., 14., 16., 1795., 200., 18., 0.6]])
 
     def testNoSpot(self):
         """No spot gives an array of no row."""
-        dtype = [(name, '<f8') for name in ('x', 'y', 'x2', 'y2', 'peak', 'xy', 'back')]
-        points = spotMeasurement.spotArray(np.zeros(0, dtype=dtype), 1795.0, np.zeros(0))
+        dtype = [(name, '<f8') for name in ('x', 'y', 'x2', 'y2', 'peak', 'xy', 'back', 'flux')]
+        points = spotMeasurement.spotArray(np.zeros(0, dtype=dtype), 1795.0, np.zeros(0), np.zeros(0))
 
         self.assertEqual(points.shape, (0, 10))
 
@@ -67,7 +84,7 @@ class MeasureSpotsTestCase(unittest.TestCase):
         return image.astype('<u2')
 
     def testFrame(self):
-        """Background, noise, thresholds, positions and peaks of a frame like the camera's."""
+        """Background, noise, thresholds, positions, peaks and fluxes of a frame like the camera's."""
         positions = gridPositions(seed=5)
         image = self.cameraFrame(positions, seed=5)
         original = image.copy()
@@ -98,7 +115,21 @@ class MeasureSpotsTestCase(unittest.TestCase):
         np.testing.assert_array_equal(column['peak'],
                                       [image[j - 3:j + 4, i - 3:i + 4].max() for i, j in zip(cols, rows)])
         self.assertTrue(np.all(column['peak'] > self.LEVEL + 0.8 * self.AMPLITUDE))
-        self.assertTrue(np.all(np.isnan(column['flux'])) and np.all(np.isnan(column['fluxerr'])))
+        np.testing.assert_allclose(column['flux'], 2 * np.pi * self.SIGMA ** 2 * self.AMPLITUDE, rtol=0.03)
+        np.testing.assert_allclose(column['fluxerr'], spotMeasurement.fluxError(column['flux'], levels['noise'], 10,
+                                                                                spotMeasurement.GAIN))
+
+    def testAperture(self):
+        """The flux and its error follow the aperture of centParms."""
+        positions = gridPositions(seed=12)
+        image = self.cameraFrame(positions, seed=12)
+        points, levels = spotMeasurement.measureSpots(image, {**CENT_PARMS, 'aperture': 6})
+
+        work = image.astype('<i4')
+        centroid.subtractBackground(work)
+        np.testing.assert_array_equal(points[:, 8], centroid.apertureFlux(work, points[:, 1], points[:, 2], 6.0))
+        np.testing.assert_allclose(points[:, 9], spotMeasurement.fluxError(points[:, 8], levels['noise'], 6,
+                                                                           spotMeasurement.GAIN))
 
     def testLevelDoesNotMoveTheSpots(self):
         """The same spots on a level 2,000 ADU higher are measured the same."""
@@ -110,7 +141,7 @@ class MeasureSpotsTestCase(unittest.TestCase):
 
         self.assertEqual(levelsHigh['background'], levelsLow['background'] + 2000)
         self.assertEqual(levelsHigh['noise'], levelsLow['noise'])
-        np.testing.assert_array_equal(pointsHigh[:, [1, 2, 3, 4, 5]], pointsLow[:, [1, 2, 3, 4, 5]])
+        np.testing.assert_array_equal(pointsHigh[:, [1, 2, 3, 4, 5, 8, 9]], pointsLow[:, [1, 2, 3, 4, 5, 8, 9]])
         np.testing.assert_array_equal(pointsHigh[:, 7], pointsLow[:, 7] + 2000)
 
     def testRampOfLight(self):
@@ -131,6 +162,7 @@ class MeasureSpotsTestCase(unittest.TestCase):
         points = points[nearest]
         self.assertAlmostEqual(litLevels['noise'] / levels['noise'], 1.0, delta=0.05)
         np.testing.assert_allclose(litPoints[:, 1:3], points[:, 1:3], rtol=0, atol=0.01)
+        np.testing.assert_allclose(litPoints[:, 8], points[:, 8], rtol=0.01)
         rampAt = ramp[np.floor(points[:, 2] + 0.5).astype(int), np.floor(points[:, 1] + 0.5).astype(int)]
         np.testing.assert_allclose(litPoints[:, 6] - points[:, 6], rampAt, rtol=0, atol=3)
 
@@ -153,7 +185,7 @@ class MeasureSpotsTestCase(unittest.TestCase):
         self.assertEqual(len(points), len(positions))
 
     def testAsIs(self):
-        """Without column subtraction the spots are found on the raw values."""
+        """Without column subtraction the spots are found on the raw values and carry no flux."""
         positions = gridPositions(seed=8)
         image = np.full(SHAPE, 300, dtype='<i4')
         addSpots(image, positions)

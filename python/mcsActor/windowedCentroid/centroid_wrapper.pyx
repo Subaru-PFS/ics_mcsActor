@@ -17,6 +17,7 @@ cdef extern from "centroid_types.h" nogil:
                 double peak;
                 double xy;
                 double back;
+                double flux;
 
 
 cdef extern from "centroid_types.h" nogil:
@@ -38,7 +39,7 @@ cdef extern from "centroid_types.h" nogil:
     
 
 cdef extern from "centroid.h" nogil:
-     centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *npoints, int nmin, int maxIt, int verbose)
+     centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *npoints, int nmin, int maxIt, int verbose, double aperture)
 
 cdef extern from "background.h" nogil:
      int c_meshBlocks "meshBlocks"(int n)
@@ -47,16 +48,19 @@ cdef extern from "background.h" nogil:
      void c_smoothDeviation "smoothDeviation"(const double *mesh, double level, int n_x, int n_y, const double *x, const double *y, int n, double *deviation)
      int c_columnLevels "columnLevels"(const int *image, int n_x, int n_y, double *levels, double *noise)
      int c_subtractColumnLevels "subtractColumnLevels"(int *image, int n_x, int n_y, const double *levels)
+     void c_apertureFlux "apertureFlux"(const int *image, int n_x, int n_y, const double *x, const double *y, int n, double radius, double *flux)
 
-def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double fwhmy, int thresh1, int thresh2, int boxFind, int boxCent, int nmin, int maxIt,int verbose):
+def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double fwhmy, int thresh1, int thresh2, int boxFind, int boxCent, int nmin, int maxIt,int verbose, *, double aperture=0.):
 
     """
 
     Take an image, return the centroids
 
     Returns a record array with one row per spot: x, y (pixels, a pixel being centred on its indices),
-    x2, y2, xy (second moments), peak and back (NaN). Of spots closer than boxFind + 1 pixels, the one
-    with the highest peak is kept.
+    x2, y2, xy (second moments), peak, back (NaN), and flux, the sum of the image within aperture
+    pixels of the centroid. The flux assumes an image without background; it is NaN when aperture is
+    not positive or a pixel centred within the square bounding the aperture is off the image. Of spots
+    closer than boxFind + 1 pixels, the one with the highest peak is kept.
 
     Raises MemoryError when memory for the subimages, the windowed centroids or their merge is short; the
     region search does not check its own allocations.
@@ -69,7 +73,7 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
 
     #The function call
     with nogil:
-         vals=centroid(<int *>image.data,image.shape[1],image.shape[0],thresh1,thresh2,fwhmx,fwhmy, boxFind,boxCent, npoint, nmin, maxIt, verbose)
+         vals=centroid(<int *>image.data,image.shape[1],image.shape[0],thresh1,thresh2,fwhmx,fwhmy, boxFind,boxCent, npoint, nmin, maxIt, verbose, aperture)
 
     if vals == NULL:
         raise MemoryError(f'no memory to centroid an image of {image.shape[0]} rows by {image.shape[1]} columns')
@@ -79,7 +83,7 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
 
     #and into a numpy record array
     
-    result=np.frombuffer(cp[:sizeof(centroids) * npoint[0]],dtype=[('x','<f8'),('y','<f8'),('x2','<f8'),('y2','<f8'),('peak','<f8'),('xy','<f8'),('back','<f8')])
+    result=np.frombuffer(cp[:sizeof(centroids) * npoint[0]],dtype=[('x','<f8'),('y','<f8'),('x2','<f8'),('y2','<f8'),('peak','<f8'),('xy','<f8'),('back','<f8'),('flux','<f8')])
 
     result = np.copy(result)
     free(vals)
@@ -172,3 +176,30 @@ def smoothDeviation(mesh, double meshLevel, shape, x, y):
          c_smoothDeviation(<double *>meshArray.data, meshLevel, n_x, n_y, <double *>xPos.data, <double *>yPos.data, n, <double *>deviation.data)
 
     return deviation
+
+
+def apertureFlux(np.ndarray[int, ndim=2, mode="c"] image, x, y, double radius):
+
+    """
+
+    Sum of a background-free image within radius pixels of each position.
+
+    A pixel is centred on its indices. NaN where the position is not on the image or a pixel centred
+    within the square bounding the aperture is off it. radius must be finite and positive.
+
+    """
+
+    cdef np.ndarray[double, ndim=1, mode="c"] xPos = np.ascontiguousarray(x, dtype=np.float64)
+    cdef np.ndarray[double, ndim=1, mode="c"] yPos = np.ascontiguousarray(y, dtype=np.float64)
+    cdef np.ndarray[double, ndim=1, mode="c"] flux = np.empty(xPos.shape[0], dtype=np.float64)
+    cdef int n = xPos.shape[0]
+
+    if yPos.shape[0] != n:
+        raise ValueError(f'{n} x positions for {yPos.shape[0]} y positions')
+    if not (0 < radius < 1e6):
+        raise ValueError(f'an aperture of radius {radius} pixels')
+
+    with nogil:
+         c_apertureFlux(<int *>image.data, image.shape[1], image.shape[0], <double *>xPos.data, <double *>yPos.data, n, radius, <double *>flux.data)
+
+    return flux

@@ -8,5 +8,8 @@ void smoothDeviation(const double *mesh, double level, int n_x, int n_y, const d
                      double *deviation);
 int columnLevels(const int *image, int n_x, int n_y, double *levels, double *noise);
 int subtractColumnLevels(int *image, int n_x, int n_y, const double *levels);
+double apertureSum(const int *image, int n_x, int n_y, double x, double y, double radius);
+void apertureFlux(const int *image, int n_x, int n_y, const double *x, const double *y, int n, double radius,
+                  double *flux);
 
 #endif
