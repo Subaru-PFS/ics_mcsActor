@@ -93,6 +93,31 @@ class CentroidTestCase(unittest.TestCase):
         self.assertTrue(np.all(spots['y2'] > 1.4 * spots['x2']))
         self.assertLess(np.abs(spots['xy']).max(), 0.1)
 
+    def testBothAxesConverge(self):
+        """A spot symmetric in x and lopsided in y is iterated until y has settled too."""
+        positions = gridPositions(seed=9, jitterX=0.0)
+        image = np.zeros(SHAPE, dtype='<i4')
+        addSpots(image, positions, lobe=0.3)
+        spots = find(image)
+        self.assertEqual(len(spots), len(positions))
+
+        for spot in spots:
+            stamp = image[int(spot['y']) - 40:int(spot['y']) + 41, int(spot['x']) - 40:int(spot['x']) + 41]
+            dx, dy = windowedStep(stamp, spot['x'] - (int(spot['x']) - 40), spot['y'] - (int(spot['y']) - 40))
+
+            self.assertLess(abs(dx), 2e-4)
+            self.assertLess(abs(dy), 2e-4)
+
+    def testIterationLimitNotReached(self):
+        """Spots two pixels wide settle within the 20 iterations of the actor."""
+        positions = gridPositions(seed=4)
+        image = np.zeros(SHAPE, dtype='<i4')
+        addSpots(image, positions, lobe=0.3)
+        short, long = find(image, maxIt=20), find(image, maxIt=200)
+
+        np.testing.assert_allclose(short['x'], long['x'], atol=1e-9)
+        np.testing.assert_allclose(short['y'], long['y'], atol=1e-9)
+
     def testPeak(self):
         """The peak is the highest pixel of the spot."""
         positions = gridPositions(seed=14)
@@ -103,6 +128,17 @@ class CentroidTestCase(unittest.TestCase):
 
         np.testing.assert_array_equal(spots['peak'],
                                       [image[j - 3:j + 4, i - 3:i + 4].max() for i, j in zip(cols, rows)])
+
+    def testNoIteration(self):
+        """Without iterations, a spot stays where its region puts it."""
+        image = np.zeros(SHAPE, dtype='<i4')
+        positions = gridPositions(seed=12)
+        addSpots(image, positions)
+        spots = find(image, maxIt=0)
+
+        self.assertEqual(len(spots), len(positions))
+        found, distance = matched(spots, positions)
+        self.assertLess(distance.max(), 0.5)
 
 
 class MergeTestCase(unittest.TestCase):
