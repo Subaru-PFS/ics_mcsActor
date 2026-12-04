@@ -14,9 +14,9 @@ cdef extern from "centroid_types.h" nogil:
                 double y;
                 double x2;
                 double y2;
-                double xy;
                 double peak;
-                double qual;
+                double xy;
+                double back;
 
 
 cdef extern from "centroid_types.h" nogil:
@@ -45,7 +45,10 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
     """
 
     Take an image, return the centroids
-        
+
+    Returns a record array with one row per spot: x, y (pixels, a pixel being centred on its indices),
+    x2, y2, xy (second moments), peak and back.
+
     """ 
 
     cdef centroids *vals
@@ -61,7 +64,7 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
 
     #and into a numpy record array
     
-    result=np.frombuffer(cp[:sizeof(centroids) * npoint[0]],dtype=[('x','<f8'),('y','<f8'),('fx','<f8'),('fy','<f8'),('back','<f8'),('peak','<f8'),('qual','<f8')])
+    result=np.frombuffer(cp[:sizeof(centroids) * npoint[0]],dtype=[('x','<f8'),('y','<f8'),('x2','<f8'),('y2','<f8'),('peak','<f8'),('xy','<f8'),('back','<f8')])
 
     result = np.copy(result)
     free(vals)
