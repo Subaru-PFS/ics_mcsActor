@@ -212,6 +212,28 @@ class ExposeTestCase(unittest.TestCase):
                                       spotMeasurement.measureSpotsAsIs(image, CENT_PARMS, *thresholds))
         self.assertEqual(owner.nCentroid, len(positions))
 
+    def testNoCentroidAfterSpots(self):
+        """A frame taken with noCentroid writes no spots of the frame before it into its SPOTS table."""
+        image = np.zeros(SHAPE, dtype='<u2')
+        spots = []
+        owner = types.SimpleNamespace(
+            expTime=1000.0, centroids=np.ones((5, len(spotMeasurement.SPOT_COLUMNS))),
+            actor=types.SimpleNamespace(camera=types.SimpleNamespace(setExposureTime=lambda cmd, expTime: None)),
+            _doExpose=lambda cmd, expTime, expType, frameId: (dict(filename='PFSC15272501.fits'), None, image),
+            handleTelescopeGeometry=lambda cmd, filename, frameId, expTime: None,
+            connectToDB=lambda cmd: None, getGeometry=lambda cmd: None)
+        owner.writeFITS = lambda fileIds, hdr, image, cmd: spots.append(
+            len(McsCmd.McsCmd._makeSpotHDU(owner, cmd).data))
+        cmd = FakeCmd()
+        cmd.cmd.keywords = Keywords([types.SimpleNamespace(name='object', values=[]),
+                                     types.SimpleNamespace(name='expTime', values=[1.0]),
+                                     types.SimpleNamespace(name='noCentroid', values=[])])
+        with unittest.mock.patch.object(McsCmd.dbTools, 'loadTelescopeParametersFromDB', return_value=(30.0, 0.0)):
+            McsCmd.McsCmd.expose(owner, cmd)
+
+        self.assertEqual(cmd.failed(), [])
+        self.assertEqual(spots, [0])
+
 
 if __name__ == '__main__':
     unittest.main()
