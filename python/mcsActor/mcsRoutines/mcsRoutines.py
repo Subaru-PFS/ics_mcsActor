@@ -701,43 +701,6 @@ def getThreshBench(image, boreSight, sigmaThresh, findSigma, centSigma):
 
     return threshFind, threshCent, a.mean()
 
-def getThresh(image, boreSight, sigmaThresh, findSigma, centSigma):
-    """
-    wrapper for getting threshold
-
-    input: 
-      image: image array
-      cobraPos: positions of the cobras **in MCS pixels** relative to image
-      sigmaFind, sigmaCent: sigma values for finding/centroiding
-      sigmaThresh: sigma for sigmaclipping image
-      threshMethod: flag for method
-
-    returns
-       threshFind: threshold for finding spots, in pixel values
-       threshCent: threshold for centroiding spots, in pixel values
-       avBack: average background value
-
-    """
-
-    # get the centre
-    mpx = boreSight[0]
-    mpy = boreSight[1]
-    # grid of pixels value, and distance from the center
-    xx, yy = np.meshgrid(np.arange(image.shape[0]), np.arange(image.shape[1]))
-    dfromc = np.sqrt((xx-mpx)**2+(yy-mpy)**2)
-    
-    # crop to a radius of 1500 for hte whole PFI, to select the illuminated region
-    
-    ind = np.where(dfromc < 500)
-    # sigma clip values
-    a, b, c = sigmaclip(image[ind], sigmaThresh, sigmaThresh)
-
-    # return the mean + sigma value
-    threshFind = a.mean()+a.std()*findSigma
-    threshCent = a.mean()+a.std()*centSigma
-
-    return threshFind, threshCent, a.mean()
-
 def checkAdjacentCobras(iCobra, adjacentCobras, unaCobras):
     """
     check if the cobras adjacent to the given cobra aer all assigned to spots
