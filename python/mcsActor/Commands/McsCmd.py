@@ -720,6 +720,9 @@ class McsCmd(object):
         cmd.inform('text="loading geometry"')
         self.getGeometry(cmd)
        
+        # no spots of an earlier frame may stand for those of this one
+        self.centroids = np.empty((0, len(spotMeasurement.SPOT_COLUMNS)))
+
         # if the centroid flag is set
         if doCentroid:
             cmd.inform('text="Setting centroid parameters." ')
