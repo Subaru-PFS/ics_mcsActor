@@ -47,7 +47,11 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
     Take an image, return the centroids
 
     Returns a record array with one row per spot: x, y (pixels, a pixel being centred on its indices),
-    x2, y2, xy (second moments), peak and back.
+    x2, y2, xy (second moments), peak and back (NaN). Of spots closer than boxFind + 1 pixels, the one
+    with the highest peak is kept.
+
+    Raises MemoryError when memory for the subimages, the windowed centroids or their merge is short; the
+    region search does not check its own allocations.
 
     """ 
 
@@ -58,6 +62,9 @@ def centroid_only(np.ndarray[int, ndim=2, mode="c"] image, double fwhmx, double 
     #The function call
     with nogil:
          vals=centroid(<int *>image.data,image.shape[1],image.shape[0],thresh1,thresh2,fwhmx,fwhmy, boxFind,boxCent, npoint, nmin, maxIt, verbose)
+
+    if vals == NULL:
+        raise MemoryError(f'no memory to centroid an image of {image.shape[0]} rows by {image.shape[1]} columns')
 
     #convert the output into a buffer string
     cp = <char *> vals

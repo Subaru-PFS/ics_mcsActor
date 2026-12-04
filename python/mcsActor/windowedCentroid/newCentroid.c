@@ -541,6 +541,10 @@ double *windowedPos(int *image, double x,  double y, int boxsize, double fwhmx, 
     
     //finally, assign the results and pass back.
     double *result = malloc(sizeof(double) * 4);
+    if(result == NULL)
+      {
+	return NULL;
+      }
 
     result[0] = xwin1 + (double)iRef;
     result[1] = ywin1 + (double)jRef;

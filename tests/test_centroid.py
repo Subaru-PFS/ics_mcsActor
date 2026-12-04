@@ -105,5 +105,99 @@ class CentroidTestCase(unittest.TestCase):
                                       [image[j - 3:j + 4, i - 3:i + 4].max() for i, j in zip(cols, rows)])
 
 
+class MergeTestCase(unittest.TestCase):
+    """The spots of the 16 subimages joined into those of the frame."""
+
+    def testBrighterOfAPairIsKept(self):
+        """Of two spots closer than boxFind + 1 pixels, the one with the higher peak is kept, whichever is higher in
+        y."""
+        for faintBelow in (True, False):
+            image = np.zeros((400, 400), dtype='<i4')
+            bright, faint = (200.0, 200.0), (200.0, 189.0 if faintBelow else 211.0)
+            addSpots(image, np.array([bright]), amplitude=8000.0, sigma=1.5)
+            addSpots(image, np.array([faint]), amplitude=2000.0, sigma=1.5)
+            spots = find(image, threshold=200)
+
+            self.assertEqual(len(spots), 1)
+            self.assertEqual(spots['peak'][0], 8000)
+            self.assertLess(np.hypot(spots['x'][0] - bright[0], spots['y'][0] - bright[1]), 1.0)
+
+    def testSeparatePairs(self):
+        """Of two separate spots closer than boxFind + 1 pixels the one with the higher peak is kept, on either side;
+        from boxFind + 1 pixels both are."""
+        for separation, kept in ((12.0, 1), (14.9, 1), (15.5, 2)):
+            for sign in (-1, 1):
+                image = np.zeros((400, 400), dtype='<i4')
+                bright, faint = np.array([(200.0, 200.0)]), np.array([(200.0, 200.0 + sign * separation)])
+                addSpots(image, bright, amplitude=8000.0, sigma=1.3)
+                addSpots(image, faint, amplitude=2000.0, sigma=1.3)
+                spots = find(image, threshold=500)
+
+                self.assertEqual(len(spots), kept)
+                found, distance = matched(spots, bright)
+                self.assertGreater(found['peak'][0], 4000)
+                self.assertLess(distance[0], 1.0)
+                if kept == 2:
+                    found, distance = matched(spots, faint)
+                    self.assertLess(found['peak'][0], 4000)
+                    self.assertLess(distance[0], 1.0)
+
+    def testChainOfSpots(self):
+        """Of three spots 12 pixels apart, the brightest at one end, both ends are kept."""
+        image = np.zeros((400, 400), dtype='<i4')
+        positions = np.array([(200.0, 188.0), (200.0, 200.0), (200.0, 212.0)])
+        for position, amplitude in zip(positions, (8000.0, 4000.0, 2000.0)):
+            addSpots(image, position[None, :], amplitude=amplitude, sigma=1.3)
+        spots = find(image, threshold=500)
+
+        self.assertEqual(len(spots), 2)
+        found, distance = matched(spots, positions[[0, 2]])
+        np.testing.assert_array_equal(found['peak'], [8000, 2000])
+        self.assertLess(distance.max(), 1.0)
+
+    def testFewSpotsInOneSubimage(self):
+        """One, two or three spots, all in the first subimage or all in the last, are each found where they are."""
+        for corner in ((150.0, 120.0), (1700.0, 1200.0)):
+            for n in (1, 2, 3):
+                positions = np.array([(corner[0] + 60 * k + 0.3, corner[1] + 40 * k - 0.2) for k in range(n)])
+                image = np.zeros(SHAPE, dtype='<i4')
+                addSpots(image, positions)
+                spots = find(image)
+
+                self.assertEqual(len(spots), n)
+                found, distance = matched(spots, positions)
+                self.assertLess(distance.max(), 0.05)
+
+    def testSmallFrame(self):
+        """A frame smaller than the overlaps of the subimages is measured whole."""
+        image = np.zeros((200, 200), dtype='<i4')
+        addSpots(image, np.array([(100.2, 99.7)]))
+        spots = find(image)
+
+        self.assertEqual(len(spots), 1)
+        self.assertLess(np.hypot(spots['x'][0] - 100.2, spots['y'][0] - 99.7), 0.05)
+
+    def testOrderOfTheSubimages(self):
+        """Spots come out subimage by subimage, from the first to the last, whatever their peaks."""
+        positions = gridPositions(seed=11)
+        image = np.zeros(SHAPE, dtype='<i4')
+        rng = np.random.default_rng(seed=11)
+        for position in positions:
+            addSpots(image, position[None, :], amplitude=rng.uniform(low=1000, high=9000))
+        spots = find(image)
+
+        self.assertEqual(len(spots), len(positions))
+        self.assertTrue(spots['x'][0] < SHAPE[1] / 4 and spots['y'][0] < SHAPE[0] / 4)
+        self.assertTrue(spots['x'][-1] > 3 * SHAPE[1] / 4 and spots['y'][-1] > 3 * SHAPE[0] / 4)
+        self.assertFalse(np.all(np.diff(spots['peak']) <= 0))
+
+    def testNoBackgroundColumn(self):
+        """The back field of the centroid is not measured."""
+        image = np.zeros(SHAPE, dtype='<i4')
+        addSpots(image, gridPositions(seed=13))
+
+        self.assertTrue(np.all(np.isnan(find(image)['back'])))
+
+
 if __name__ == '__main__':
     unittest.main()
