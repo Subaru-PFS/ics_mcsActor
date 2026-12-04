@@ -99,7 +99,7 @@ class McsCmd(object):
             ('expose', '@(bias|test) [<frameId>]', self.expose),
             ('expose', '@(dark|flat) <expTime> [<frameId>]', self.expose),
             ('expose',
-                'object <expTime> [<frameId>] [@noCentroid] [@doCentroid] [@doFibreID] [@doPhot] '
+                'object <expTime> [<frameId>] [@noCentroid] [@doCentroid] [@doFibreID] '
                 '[@newField] [<rerunFrameId>]', self.expose),
             ('biaControl', '@(on|off)', self.biaControl),
             ('runCentroid', '[@newTable]', self.runCentroid),
@@ -108,7 +108,7 @@ class McsCmd(object):
             ('resetThreshold', '', self.resetThreshold),
             ('setCentroidParams', '[<fwhmx>] [<fwhmy>] [<boxFind>] [<boxCent>] [<nmin>] [<maxIt>] [<centSigma>] [<findSigma>]',
              self.setCentroidParams),
-            ('setApertureParams', '[<aperture>] [<innerRad>] [<outerRad>]', self.setApertureParams),
+            ('setApertureParams', '[<aperture>]', self.setApertureParams),
             ('calcThresh', '[<threshSigma>] [<threshFact>]', self.calcThresh),
             ('switchCMethod', '<cMethod>', self.switchCMethod),
             ('switchFMethod', '<fMethod>', self.switchFMethod),
@@ -153,9 +153,8 @@ class McsCmd(object):
                                                  help="method for centroiding (of 'win', 'cent', default 'win')"),
                                         keys.Key("fMethod", types.String(),
                                                  help="method for fibreId (of 'target', 'previous', default 'target')"),
-                                        keys.Key("aperture", types.Float(), help="Aperture for photometery"),
-                                        keys.Key("innerRad", types.Float(), help="Inner radius for photometry background"),
-                                        keys.Key("outerRad", types.Float(), help="Outer radius for photometry background"),
+                                        keys.Key("aperture", types.Float(),
+                                                 help="radius in pixels of the aperture the flux is summed in"),
                                         keys.Key("hostname", types.String(), help="DB hostname"),
                                         keys.Key("username", types.String(), help="DB name"),
                                         keys.Key("db", types.String(), help="DB name"),
@@ -651,18 +650,11 @@ class McsCmd(object):
         else:
             doCentroid = True
 
-        
-        doPhotArg = 'doPhot' in cmdKeys
-        if doPhotArg:
-            self.doPhot = True
-        else:
-            self.doPhot = False
-
         doFibreID = 'doFibreID' in cmdKeys
         newField = 'newField' in cmdKeys
 
 
-        cmd.inform(f'text="doCentroid= {doCentroid} doFibreID = {doFibreID} doPhot = {self.doPhot}')
+        cmd.inform(f'text="doCentroid= {doCentroid} doFibreID = {doFibreID}"')
 
         # fibre identification matches the centroids of this frame, which noCentroid skips.
         if doFibreID and not doCentroid:
@@ -838,12 +830,8 @@ class McsCmd(object):
 
         if('aperture' in cmdKeys):
             self.centParms['aperture'] = cmdKeys['aperture'].values[0]
-        if('innerRad' in cmdKeys):
-            self.centParms['innerRad'] = cmdKeys['innerRad'].values[0]
-        if('outerRad' in cmdKeys):
-            self.centParms['outerRad'] = cmdKeys['outerRad'].values[0]
 
-        cmd.inform(f'text="setting aperture parameters to  = {self.centParms["aperture"]},  {self.centParms["innerRad"]},  {self.centParms["outerRad"]}"')
+        cmd.inform(f'text="setting aperture to {self.centParms["aperture"]} pixels"')
         cmd.finish('setApertureParams=done')
 
     def resetGeometry(self):
@@ -1276,11 +1264,6 @@ class McsCmd(object):
         if(maxSize > 1000):
             cmd.warn('text="Anomalous spot sizes detected; check for scattered light"')
 
-        if self.doPhot:
-            flux, fluxerr = mcsTools.mcsPhotometry(image.astype('<i4'), points[:, 1], points[:, 2], self.centParms)
-            points[:, 8] = flux
-            points[:, 9] = fluxerr
-
         self.centroids = points
 
         self.nCentroid = len(points)
@@ -1384,80 +1367,3 @@ class McsCmd(object):
 
         db = self.connectToDB(None)
         db.insert_dataframe('mcs_data', df)
-
-    def doPhotometry(self, cmd):
-        """
-            perform photometry on previously taken MCS images
-             - read mcs_exposure, mcs_data tables
-             - load image from disk
-             - calculate photometry
-             - update table
-
-        Note that this is currently unused, but kept in case of future interest 
-        """
-    
-        # The "update" at the bottom cannot have worked for a couple of years now.
-        raise NotImplementedError()
-
-        cmdKeys = cmd.cmd.keywords
-
-        # get frame id
-
-        frameId = cmdKeys['frameId'].values[0]
-        cmd.inform('text="Starting MCS Photometry on frameID = {frameId} "')
-
-        db = self.connectToDB(cmd)
-        cmd.inform('text="Starting MCS Photometry on frameID = {frameId} "')
-        # retrieve exposure data and obtain file name
-      
-        #exData = db.bulkSelect('mcs_exposure',f'select * from mcs_exposure where mcs_frame_id = {frameId}')
-        res = db.session.execute(f"select taken_in_hst_at from mcs_exposure where mcs_frame_id = {frameId}")
-        dt = [row[0] for row in res]
-
-        if(len(dt) == 0):
-            cmd.fail('text="No mcs_frameId = {frameId}"')
-        dt = dt[0]
-        dirname = f"{dt.year}-{dt.month:02}-{dt.day:02}"
-        #if(len(data) == 0):
-        #    cmd.fail('text="No mcs_frameId = {frameId}"')
-
-        cmd.inform('text="loaded exposure data"')
-        # get directory of raw data
-        #dirname = exdata['taken_in_hst_at'].values[0].strftime("%Y-%m-%d")
-        #t = exdata['taken_in_hst_at'][0]
-        #dirname = exData['taken_in_hst_at'].values[0].split(" ")[0]
-        #dirname = f"{t.year}-{t.month:02}-{t.day:02}"
-        # get filname
-        fileName = f'/data/raw/{dirname}/mcs/PFSC{frameId:0>8}.fits'
-        
-        # load image
-        cmd.inform('text="loading image {fileName}"')
-
-        try:
-            image = pyfits.getdata(fileName)
-        except:
-            cmd.fail('text="No file at {fileName}"')
-            
-        cmd.inform('text="successfully loaded image {fileName}"')
-
-        # retrieve mcsData
-        mcsData = db.query_dataframe('select * from mcs_data where '
-                                     f'mcs_frame_id = {frameId}').sort_values(by=['spot_id'])
-
-        if(len(mcsData)==0):
-            cmd.fail('text="No MCS data for frameID={frameId}"')
-            
-        cmd.inform('text="retrieved {len(mcsData} spots from mcs_data"')
-        # do photometry        
-        flux, fluxerr = mcsTools.mcsPhotometry(image, mcsData['mcs_center_x_pix'],mcsData['mcs_center_y_pix'],self.centParms)
-        cmd.inform('text="photometry finished"')
-        
-        for i in range(len(flux)):
-            if(mcsData['spot_id'][i] != -1):
-                sql = f"update mcs_data set flux = {flux[i]}, fluxerr = {fluxerr[i]} where mcs_frame_id={frameId} and spot_id = {mcsData['spot_id'].values[i]}"
-                db.session.execute(sqlText(sql))
-        cmd.inform('text="mcs_data updated"')
-
-        db.close()    
-        
-        cmd.finish('text="mcs_data updated"')

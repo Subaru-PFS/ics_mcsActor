@@ -48,7 +48,7 @@ def runCentroid(image, cameraName, *, findThresh=None, centThresh=None, avBack=N
     """Run McsCmd.runCentroid on a stand-in for the command set; returns it and the command."""
     owner = types.SimpleNamespace(actor=types.SimpleNamespace(image=image, cameraName=cameraName),
                                   findThresh=findThresh, centThresh=centThresh, avBack=avBack, centroids=None,
-                                  nCentroid=None, doPhot=False)
+                                  nCentroid=None)
     cmd = FakeCmd()
     McsCmd.McsCmd.runCentroid(owner, cmd, CENT_PARMS)
     return owner, cmd
@@ -75,6 +75,7 @@ class RunCentroidTestCase(unittest.TestCase):
         self.assertEqual(owner.nCentroid, len(positions))
         self.assertEqual((owner.findThresh, owner.centThresh, owner.avBack),
                          (levels['findThresh'], levels['centThresh'], levels['background']))
+        self.assertTrue(np.all(np.isfinite(owner.centroids[:, 8])))
 
     def testBenchCamera(self):
         """The bench camera is measured as it is, with the thresholds it was given, and has no flux."""

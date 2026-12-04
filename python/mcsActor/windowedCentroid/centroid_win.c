@@ -6,6 +6,7 @@
 #include <pthread.h> 
 #include "centroid_types.h"
 #include "centroid.h"
+#include "background.h"
 
 //Definitions for parallizing the code (NTHREAD=# of cores)
 
@@ -32,6 +33,26 @@ void freeAll(struct cand_point **head)
       current = next;
     }
   *head = NULL;
+}
+//--------------------------------------------------//
+
+void measureFlux(const int *image, int n_x, int n_y, struct centroids *output, int n, double aperture)
+{
+  /* flux of each spot within aperture pixels of its centroid (see apertureSum); NaN when aperture is not
+     positive */
+  int i;
+
+  for(i = 0; i < n; i++)
+    {
+      if(aperture > 0)
+	{
+	  output[i].flux = apertureSum(image, n_x, n_y, output[i].x, output[i].y, aperture);
+	}
+      else
+	{
+	  output[i].flux = NAN;
+	}
+    }
 }
 //--------------------------------------------------//
 void* subimage_Thread(void *arg)
@@ -208,7 +229,7 @@ static int comparePeaks(const void *a, const void *b)
 
   /*-------------------------------------------------------------------------------------*/
 
-struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *np, int nmin, int maxIt, int verbose)
+struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *np, int nmin, int maxIt, int verbose, double aperture)
 {
 
   /*main routine. parses input values, calls setup routine, divides up the threads, 
@@ -236,6 +257,7 @@ struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh
       printf("  thresh2 = %d\n", thresh2);
       printf("  nmin   = %d\n", nmin);
       printf("  maxIt   = %d\n", maxIt);
+      printf("  aperture = %lf\n", aperture);
       
     }
 
@@ -486,6 +508,8 @@ struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh
 	    cand_val = cand_val->next;
 	  }
 
+	measureFlux(image, n_x, n_y, output, nMax, aperture);
+
 	freeAll(&top_val);
 	np[0] = nPoint;
 
@@ -560,6 +584,8 @@ struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh
   free(sorted);
   free(kept);
   free(keep);
+
+  measureFlux(image, n_x, n_y, output, nKept, aperture);
 
   np[0] = nKept;
   

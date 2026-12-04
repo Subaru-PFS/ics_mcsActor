@@ -4,7 +4,6 @@ from importlib import reload
 
 from scipy.stats import sigmaclip
 import mcsActor.mcsRoutines.dbRoutinesMCS as dbTools
-import sep
 
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
@@ -47,10 +46,6 @@ def getCentroidParams(cmd, configuredCentParms):
 
     if('aperture' in cmdKeys):
         centParms['aperture'] = cmd.cmd.keywords["aperture"].values[0]
-    if('innerRad' in cmdKeys):
-        centParms['innerRad'] = cmd.cmd.keywords["innerRad"].values[0]
-    if('outerRad' in cmdKeys):
-        centParms['outerRad'] = cmd.cmd.keywords["outerRad"].values[0]
 
     return centParms
 
@@ -718,18 +713,4 @@ def checkAdjacentCobras(iCobra, adjacentCobras, unaCobras):
             allAss = False
 
     return allAss
-
-def mcsPhotometry(image, xPos, yPos, centParms):
-
-    """do aperture photometry on the image"""
-
-    # subtract the background 
-    bkg = sep.Background(image)
-    image = image - bkg
-
-    # call do the photometry
-    flux, fluxerr, flag = sep.sum_circle(image, xPos, yPos, centParms['aperture'],err=bkg.globalrms, gain=1.0, bkgann=(centParms['innerAnn'],centParms['outerAnn']))
-    return flux, fluxerr
-
-
     
