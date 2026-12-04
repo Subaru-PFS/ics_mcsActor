@@ -432,8 +432,8 @@ double *windowedPos(int *image, double x,  double y, int boxsize, double fwhmx, 
 	precision: required precision for iteration
 
      */
-    //required precision
-    double precision = 1e-8;
+    //required precision, in pixels, on both axes
+    double precision = 1e-4;
     
     //parameter for windowing
     double swinx = fwhmx / sqrt(8. * log(2.));
@@ -458,22 +458,22 @@ double *windowedPos(int *image, double x,  double y, int boxsize, double fwhmx, 
     int ymin = round(y - boxsize);
     int ymax = round(y + boxsize + 1);
 
-    // if the calculated value is off the edge, adjust
+    // keep the region on the image: columns xmin..xmax, rows ymin..ymax-1
     if(xmin < 0)
       {
 	xmin = 0;
       }
-    if(xmax >= xsize)
+    if(xmax > xsize - 1)
       {
-	xmax = xsize +1;
+	xmax = xsize - 1;
       }
     if(ymin < 0)
       {
 	ymin = 0;
       }
-    if(ymax >= ysize)
+    if(ymax > ysize)
       {
-	ymax = ysize +1;
+	ymax = ysize;
       }
     
     double xwin1, ywin1;
@@ -485,10 +485,14 @@ double *windowedPos(int *image, double x,  double y, int boxsize, double fwhmx, 
     double ywin = y - (double)jRef;
     
     double ii, jj;
-    int nn;
+    int nn = 0;
+
+    // the starting position, when no iteration is made
+    xwin1 = xwin;
+    ywin1 = ywin;
     
     //cycle through until precision is met *or* maxIt is reached
-    while((dx > precision) && (dy > precision) && (nIt < maxIt))
+    while(((dx > precision) || (dy > precision)) && (nIt < maxIt))
       {
 	xsum = 0.;
 	ysum = 0.;
@@ -541,6 +545,10 @@ double *windowedPos(int *image, double x,  double y, int boxsize, double fwhmx, 
     
     //finally, assign the results and pass back.
     double *result = malloc(sizeof(double) * 4);
+    if(result == NULL)
+      {
+	return NULL;
+      }
 
     result[0] = xwin1 + (double)iRef;
     result[1] = ywin1 + (double)jRef;

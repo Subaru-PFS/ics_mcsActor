@@ -35,10 +35,10 @@ from sqlalchemy import text as sqlText
 
 from ics.cobraCharmer.cobraCoach import calculation
 
-import mcsActor.windowedCentroid.centroid as centroid
 import mcsActor.mcsRoutines.mcsRoutines as mcsTools
 import mcsActor.mcsRoutines.fiducials as fiducials
 import mcsActor.mcsRoutines.dbRoutinesMCS as dbTools
+import mcsActor.mcsRoutines.spotMeasurement as spotMeasurement
 import multiprocessing
 
 from pfs.utils import butler
@@ -99,7 +99,7 @@ class McsCmd(object):
             ('expose', '@(bias|test) [<frameId>]', self.expose),
             ('expose', '@(dark|flat) <expTime> [<frameId>]', self.expose),
             ('expose',
-                'object <expTime> [<frameId>] [@noCentroid] [@doCentroid] [@doFibreID] [@doPhot] '
+                'object <expTime> [<frameId>] [@noCentroid] [@doCentroid] [@doFibreID] '
                 '[@newField] [<rerunFrameId>]', self.expose),
             ('biaControl', '@(on|off)', self.biaControl),
             ('runCentroid', '[@newTable]', self.runCentroid),
@@ -108,7 +108,7 @@ class McsCmd(object):
             ('resetThreshold', '', self.resetThreshold),
             ('setCentroidParams', '[<fwhmx>] [<fwhmy>] [<boxFind>] [<boxCent>] [<nmin>] [<maxIt>] [<centSigma>] [<findSigma>]',
              self.setCentroidParams),
-            ('setApertureParams', '[<aperture>] [<innerRad>] [<outerRad>]', self.setApertureParams),
+            ('setApertureParams', '[<aperture>]', self.setApertureParams),
             ('calcThresh', '[<threshSigma>] [<threshFact>]', self.calcThresh),
             ('switchCMethod', '<cMethod>', self.switchCMethod),
             ('switchFMethod', '<fMethod>', self.switchFMethod),
@@ -137,7 +137,7 @@ class McsCmd(object):
                                         keys.Key("maxIt", types.Int(),
                                                  help="maximum number of iterations for centroiding"),
                                         keys.Key("findSigma", types.Float(),
-                                                 help="threshhold for finding spots"),
+                                                 help="threshold for finding spots on the bench camera"),
                                         keys.Key("centSigma", types.Float(),
                                                  help="threshhold for calculating moments of spots"),
                                         keys.Key("threshSigma", types.Float(),
@@ -153,9 +153,8 @@ class McsCmd(object):
                                                  help="method for centroiding (of 'win', 'cent', default 'win')"),
                                         keys.Key("fMethod", types.String(),
                                                  help="method for fibreId (of 'target', 'previous', default 'target')"),
-                                        keys.Key("aperture", types.Float(), help="Aperture for photometery"),
-                                        keys.Key("innerRad", types.Float(), help="Inner radius for photometry background"),
-                                        keys.Key("outerRad", types.Float(), help="Outer radius for photometry background"),
+                                        keys.Key("aperture", types.Float(),
+                                                 help="radius in pixels of the aperture the flux is summed in"),
                                         keys.Key("hostname", types.String(), help="DB hostname"),
                                         keys.Key("username", types.String(), help="DB name"),
                                         keys.Key("db", types.String(), help="DB name"),
@@ -651,18 +650,11 @@ class McsCmd(object):
         else:
             doCentroid = True
 
-        
-        doPhotArg = 'doPhot' in cmdKeys
-        if doPhotArg:
-            self.doPhot = True
-        else:
-            self.doPhot = False
-
         doFibreID = 'doFibreID' in cmdKeys
         newField = 'newField' in cmdKeys
 
 
-        cmd.inform(f'text="doCentroid= {doCentroid} doFibreID = {doFibreID} doPhot = {self.doPhot}')
+        cmd.inform(f'text="doCentroid= {doCentroid} doFibreID = {doFibreID}"')
 
         # fibre identification matches the centroids of this frame, which noCentroid skips.
         if doFibreID and not doCentroid:
@@ -728,16 +720,21 @@ class McsCmd(object):
         cmd.inform('text="loading geometry"')
         self.getGeometry(cmd)
        
+        # no spots of an earlier frame may stand for those of this one
+        self.centroids = np.empty((0, len(spotMeasurement.SPOT_COLUMNS)))
+
         # if the centroid flag is set
         if doCentroid:
             cmd.inform('text="Setting centroid parameters." ')
             self.setCentroidParams(cmd)
 
-            cmd.inform(f'text="findThresh={self.findThresh} frameId={frameId} prevExpTime = {self.prevExpTime} expTime = {self.expTime}" ')
-            cmd.inform('text="checking if statment {self.findThresh is None or frameId % 100 == 0 or self.prevExpTime != self.expTime}" ')
-            if self.findThresh is None or frameId % 100 == 0 or self.prevExpTime != self.expTime:
-                cmd.inform('text="Calculating threshold." ')
-                self.calcThresh(cmd, frameId, zenithAngle, insRot, self.centParms)
+            # the bench camera's thresholds are computed when there are none (actor start, resetThreshold), on
+            # the first frame of a visit and after a change of exposure time; any other camera gets them from
+            # each frame, in runCentroid.
+            if self.actor.cameraName == 'rmod_71m':
+                if self.findThresh is None or frameId % 100 == 0 or self.prevExpTime != self.expTime:
+                    cmd.inform('text="Calculating threshold." ')
+                    self.calcThresh(cmd, frameId, zenithAngle, insRot, self.centParms)
             self.prevExpTime = expTime
 
             cmd.inform('text="Running centroid on current image" ')
@@ -836,12 +833,8 @@ class McsCmd(object):
 
         if('aperture' in cmdKeys):
             self.centParms['aperture'] = cmdKeys['aperture'].values[0]
-        if('innerRad' in cmdKeys):
-            self.centParms['innerRad'] = cmdKeys['innerRad'].values[0]
-        if('outerRad' in cmdKeys):
-            self.centParms['outerRad'] = cmdKeys['outerRad'].values[0]
 
-        cmd.inform(f'text="setting aperture parameters to  = {self.centParms["aperture"]},  {self.centParms["innerRad"]},  {self.centParms["outerRad"]}"')
+        cmd.inform(f'text="setting aperture to {self.centParms["aperture"]} pixels"')
         cmd.finish('setApertureParams=done')
 
     def resetGeometry(self):
@@ -1167,17 +1160,13 @@ class McsCmd(object):
         self._writeTelescopeInfo(cmd, telescopeInfo)
 
     def calcThresh(self, cmd, frameId, zenithAngle, insRot, centParms):
-        """  Calculate thresholds for finding/centroiding from image 
+        """  Calculate thresholds for finding/centroiding from an image of the bench camera
         """        
         image = self.actor.image
 
-        if self.actor.cameraName == 'rmod_71m':
-            self.findThresh, self.centThresh, self.avBack = mcsTools.getThreshBench(
-                image, self.rotCent, self.centParms['threshSigma'], self.centParms['findSigma'], self.centParms['centSigma'])
-        else:
-            self.findThresh, self.centThresh, self.avBack = mcsTools.getThresh(
-                image, self.rotCent, self.centParms['threshSigma'], self.centParms['findSigma'], self.centParms['centSigma'])
-            
+        self.findThresh, self.centThresh, self.avBack = mcsTools.getThreshBench(
+            image, self.rotCent, self.centParms['threshSigma'], self.centParms['findSigma'], self.centParms['centSigma'])
+
         cmd.inform(f'text="findThresh ={self.findThresh:.2}, centThresh = {self.centThresh:.2}"')
 
         a1 = self.centParms['threshSigma']
@@ -1250,43 +1239,20 @@ class McsCmd(object):
 
         image = self.actor.image
 
+        cmd.inform(f'state="measuring cached image: {image.shape}"')
+
+        if self.actor.cameraName == 'rmod_71m':
+            points = spotMeasurement.measureSpotsAsIs(image, centParms, self.findThresh, self.centThresh, self.avBack)
+        else:
+            points, levels = spotMeasurement.measureSpots(image, centParms)
+            self.findThresh, self.centThresh, self.avBack = levels['findThresh'], levels['centThresh'], levels['background']
+            cmd.inform(f'text="background {self.avBack:0.1f} ADU, noise {levels["noise"]:0.2f} ADU"')
+
         cmd.inform(f'text="centroidParms: findThresh {self.findThresh:0.2f} centThresh {self.centThresh:0.2f}"')
         cmd.inform(f'text="centroidParms: nmin {centParms["nmin"]} maxIt {centParms["maxIt"]} boxFind {centParms["boxFind"]} boxCent {centParms["boxCent"]}"')
         cmd.inform(f'text="centroidParms: fwhmx {centParms["fwhmx"]} fwhmy {centParms["fwhmy"]}"')
-        
-        cmd.inform(f'state="measuring cached image: {image.shape}"')
 
-
-        # get hte active region, based on the current boresight
-        #xmin = self.rotCent[0] + centParms['activeX']
-        #ymin = self.rotCent[1] + centParms['activeY']
-        #xmax = self.rotCent[0] + centParms['activeX']
-        #ymax = self.rotCent[1] + centParms['activeY']
-        
-        # crop the region to the active image section
-        
-        #subImage = image[xmin:xmax,ymin:ymax]
-        a = centroid.centroid_only(image.astype('<i4'),
-                                   centParms['fwhmx'], centParms['fwhmy'], self.findThresh, self.centThresh,
-                                   centParms['boxFind'], centParms['boxCent'],
-                                   centParms['nmin'], centParms['maxIt'], 0)
-
-        centroids = np.frombuffer(a, dtype='<f8')
-        centroids = np.reshape(centroids, (len(centroids)//7, 7))
-
-
-        # adjust the coordinates back to global values
-        #centroids[:,1] += xmin
-        #centroids[:,2] += ymin
-        
-        # TEMPORARY FILTER STUFF FOR STRAY LIGHT DURING COMMISSIONING RUN, NEED TO FIX THIS
-        # MORE ELEGANTLY ONCE DB SCHEMA HAS FLAGS COLUMN IN MCS_DATA??!!!
-
-        # get rid of overly large points
-        #ind=np.where(centroids[:,2] > 15)
-        #centroids=centroids[ind].squeeze()
-
-        nSpots = centroids.shape[0]
+        nSpots = len(points)
 
         # check for no illumination
         if(nSpots == 0):
@@ -1297,35 +1263,14 @@ class McsCmd(object):
             cmd.fail('text="More than 4000 spots detected; something is likely wrong"')
             return
 
-        maxSize = (centroids[:,3] * centroids[:,2]).max()
+        maxSize = (points[:, 3] * points[:, 4]).max()
         if(maxSize > 1000):
             cmd.warn('text="Anomalous spot sizes detected; check for scattered light"')
-
-
-        # increased number of columns to give room for photometry results
-        
-        points = np.empty((nSpots, 10))
-        
-        # ADD A PLUS 1 TO MATCH THE OTHER CENTROIDING AND STOP CAUSING INDEXING ERRORS
-        points[:, 0] = np.arange(nSpots)+1
-        points[:, 1:8] = centroids[:, 0:]
-        points[:, 8] = np.repeat(np.nan,nSpots)
-        points[:, 9] = np.repeat(np.nan, nSpots)
-        points[:,7]=np.repeat(self.avBack,len(points))
-    
-        if self.doPhot:
-            flux, fluxerr = mcsTools.mcsPhotometry(image.astype('<i4'), centroids[:,0], centroids[:,1], self.centParms)
-            points[:,8]= flux
-            points[:,9]= fluxerr
-        # Swap last two fields
-        #points[:,[-2,-3]] = points[:,[-3,-2]]
-        points[:,[-3,-4]] = points[:,[-4,-3]]
-        points[:,[-3,-5]] = points[:,[-5,-3]]
 
         self.centroids = points
 
         self.nCentroid = len(points)
-        cmd.inform('text="%d centroids"' % (len(centroids)))
+        cmd.inform('text="%d centroids"' % (len(points)))
         cmd.inform('state="centroids measured"')
 
     def _writeTelescopeInfo(self, cmd, telescopeInfo, conn=None):
@@ -1340,10 +1285,11 @@ class McsCmd(object):
             mcs_camera_id = 0
         if self.actor.cameraName == 'rmod_71m':
             mcs_camera_id = 1
-        if self.cMethod == 'win':
+        # spots of the bench camera are measured on the frame as it is (see runCentroid)
+        if self.actor.cameraName == 'rmod_71m':
             measurement_algorithm = "'windowed'"
-        if self.cMethod == 'sep':
-            measurement_algorithm = "'sep'"
+        else:
+            measurement_algorithm = "'windowedBckSub'"
         db.insert_kw('mcs_exposure',
                      mcs_frame_id=telescopeInfo['frameid'],
                      pfs_visit_id=telescopeInfo['visitid'],
@@ -1424,80 +1370,3 @@ class McsCmd(object):
 
         db = self.connectToDB(None)
         db.insert_dataframe('mcs_data', df)
-
-    def doPhotometry(self, cmd):
-        """
-            perform photometry on previously taken MCS images
-             - read mcs_exposure, mcs_data tables
-             - load image from disk
-             - calculate photometry
-             - update table
-
-        Note that this is currently unused, but kept in case of future interest 
-        """
-    
-        # The "update" at the bottom cannot have worked for a couple of years now.
-        raise NotImplementedError()
-
-        cmdKeys = cmd.cmd.keywords
-
-        # get frame id
-
-        frameId = cmdKeys['frameId'].values[0]
-        cmd.inform('text="Starting MCS Photometry on frameID = {frameId} "')
-
-        db = self.connectToDB(cmd)
-        cmd.inform('text="Starting MCS Photometry on frameID = {frameId} "')
-        # retrieve exposure data and obtain file name
-      
-        #exData = db.bulkSelect('mcs_exposure',f'select * from mcs_exposure where mcs_frame_id = {frameId}')
-        res = db.session.execute(f"select taken_in_hst_at from mcs_exposure where mcs_frame_id = {frameId}")
-        dt = [row[0] for row in res]
-
-        if(len(dt) == 0):
-            cmd.fail('text="No mcs_frameId = {frameId}"')
-        dt = dt[0]
-        dirname = f"{dt.year}-{dt.month:02}-{dt.day:02}"
-        #if(len(data) == 0):
-        #    cmd.fail('text="No mcs_frameId = {frameId}"')
-
-        cmd.inform('text="loaded exposure data"')
-        # get directory of raw data
-        #dirname = exdata['taken_in_hst_at'].values[0].strftime("%Y-%m-%d")
-        #t = exdata['taken_in_hst_at'][0]
-        #dirname = exData['taken_in_hst_at'].values[0].split(" ")[0]
-        #dirname = f"{t.year}-{t.month:02}-{t.day:02}"
-        # get filname
-        fileName = f'/data/raw/{dirname}/mcs/PFSC{frameId:0>8}.fits'
-        
-        # load image
-        cmd.inform('text="loading image {fileName}"')
-
-        try:
-            image = pyfits.getdata(fileName)
-        except:
-            cmd.fail('text="No file at {fileName}"')
-            
-        cmd.inform('text="successfully loaded image {fileName}"')
-
-        # retrieve mcsData
-        mcsData = db.query_dataframe('select * from mcs_data where '
-                                     f'mcs_frame_id = {frameId}').sort_values(by=['spot_id'])
-
-        if(len(mcsData)==0):
-            cmd.fail('text="No MCS data for frameID={frameId}"')
-            
-        cmd.inform('text="retrieved {len(mcsData} spots from mcs_data"')
-        # do photometry        
-        flux, fluxerr = mcsTools.mcsPhotometry(image, mcsData['mcs_center_x_pix'],mcsData['mcs_center_y_pix'],self.centParms)
-        cmd.inform('text="photometry finished"')
-        
-        for i in range(len(flux)):
-            if(mcsData['spot_id'][i] != -1):
-                sql = f"update mcs_data set flux = {flux[i]}, fluxerr = {fluxerr[i]} where mcs_frame_id={frameId} and spot_id = {mcsData['spot_id'].values[i]}"
-                db.session.execute(sqlText(sql))
-        cmd.inform('text="mcs_data updated"')
-
-        db.close()    
-        
-        cmd.finish('text="mcs_data updated"')

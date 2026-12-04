@@ -30,7 +30,7 @@ int main(int argc, char **argv)
   //read an image from file
   image=read_fits_int(datafile,&n_x,&n_y);
   struct centroids *output;
-  output = centroid(image, n_x, n_y, 555,555,4.,9.,14,14,np,10,20,1);
+  output = centroid(image, n_x, n_y, 555,555,4.,9.,14,14,np,10,20,1,10.);
  
   free(output);
   free(image);

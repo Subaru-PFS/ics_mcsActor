@@ -50,7 +50,7 @@ double calculate_round(int *image,int *mask, int nhalf, int ix, int iy, int n_x,
 
 int *get_data(char *filename,long *n_x,long *n_y);
 
-struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *np, int nmin, int maxIt, int verbose);
+struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh2, double fwhmx, double fwhmy,int boxFind, int boxCent,int *np, int nmin, int maxIt, int verbose, double aperture);
 
 int *getParams(struct cand_point *cand_list,double *fwhmx,double *fwhmy);
 
