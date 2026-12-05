@@ -12,7 +12,7 @@ for i in range(50):
         '<i4')[2000:6000, 2500:7000]), 0, 0, 2200, 1200, 10, 6, 10, 90, 20, 0)
     # a=centroid_only(image.astype('<i4'),0,0,2200,1200,10,6,10,90,20,0)
     centroids = np.frombuffer(a, dtype='<f8')
-    centroids = np.reshape(centroids, (len(centroids)//7, 7))
+    centroids = np.reshape(centroids, (len(centroids)//8, 8))
 
     #ind=np.where(centroids[:,1] < 1000)
     # print(centroids[ind,0],centroids[ind,1])

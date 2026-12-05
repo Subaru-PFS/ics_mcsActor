@@ -4,7 +4,6 @@ from importlib import reload
 
 from scipy.stats import sigmaclip
 import mcsActor.mcsRoutines.dbRoutinesMCS as dbTools
-import sep
 
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
@@ -47,10 +46,6 @@ def getCentroidParams(cmd, configuredCentParms):
 
     if('aperture' in cmdKeys):
         centParms['aperture'] = cmd.cmd.keywords["aperture"].values[0]
-    if('innerRad' in cmdKeys):
-        centParms['innerRad'] = cmd.cmd.keywords["innerRad"].values[0]
-    if('outerRad' in cmdKeys):
-        centParms['outerRad'] = cmd.cmd.keywords["outerRad"].values[0]
 
     return centParms
 
@@ -701,43 +696,6 @@ def getThreshBench(image, boreSight, sigmaThresh, findSigma, centSigma):
 
     return threshFind, threshCent, a.mean()
 
-def getThresh(image, boreSight, sigmaThresh, findSigma, centSigma):
-    """
-    wrapper for getting threshold
-
-    input: 
-      image: image array
-      cobraPos: positions of the cobras **in MCS pixels** relative to image
-      sigmaFind, sigmaCent: sigma values for finding/centroiding
-      sigmaThresh: sigma for sigmaclipping image
-      threshMethod: flag for method
-
-    returns
-       threshFind: threshold for finding spots, in pixel values
-       threshCent: threshold for centroiding spots, in pixel values
-       avBack: average background value
-
-    """
-
-    # get the centre
-    mpx = boreSight[0]
-    mpy = boreSight[1]
-    # grid of pixels value, and distance from the center
-    xx, yy = np.meshgrid(np.arange(image.shape[0]), np.arange(image.shape[1]))
-    dfromc = np.sqrt((xx-mpx)**2+(yy-mpy)**2)
-    
-    # crop to a radius of 1500 for hte whole PFI, to select the illuminated region
-    
-    ind = np.where(dfromc < 500)
-    # sigma clip values
-    a, b, c = sigmaclip(image[ind], sigmaThresh, sigmaThresh)
-
-    # return the mean + sigma value
-    threshFind = a.mean()+a.std()*findSigma
-    threshCent = a.mean()+a.std()*centSigma
-
-    return threshFind, threshCent, a.mean()
-
 def checkAdjacentCobras(iCobra, adjacentCobras, unaCobras):
     """
     check if the cobras adjacent to the given cobra aer all assigned to spots
@@ -755,18 +713,4 @@ def checkAdjacentCobras(iCobra, adjacentCobras, unaCobras):
             allAss = False
 
     return allAss
-
-def mcsPhotometry(image, xPos, yPos, centParms):
-
-    """do aperture photometry on the image"""
-
-    # subtract the background 
-    bkg = sep.Background(image)
-    image = image - bkg
-
-    # call do the photometry
-    flux, fluxerr, flag = sep.sum_circle(image, xPos, yPos, centParms['aperture'],err=bkg.globalrms, gain=1.0, bkgann=(centParms['innerAnn'],centParms['outerAnn']))
-    return flux, fluxerr
-
-
     
