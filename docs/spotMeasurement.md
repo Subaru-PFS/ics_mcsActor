@@ -43,7 +43,8 @@ The parameters are the `centroidParams` of pfs_instdata `config/actors/mcs.yaml`
 | `peakvalue` | highest raw pixel within 3 pixels of the centroid along each axis, ADU |
 | `bgvalue` | background subtracted at the centroid: the level of its column plus the deviation of the smooth background, ADU |
 | `flux` | sum within `aperture` pixels of the centroid, above the background, ADU; empty when a pixel centred within the square bounding the aperture is off the frame |
-| `fluxerr` | noise of an area of pi `aperture`^2 pixels and photon noise of the flux (gain 2.24 e-/ADU), in quadrature, ADU |
+| `fluxerr` | noise of an area of pi `aperture`^2 pixels and photon noise of the flux (gain 2.24 e-/ADU), in quadrature, ADU; a saturated spot adds a term for its saturated pixels (`docs/saturation.md`) |
+| `flags` | `MCSSpotFlags` bits from the saturated pixels near the spot (`docs/saturation.md`) |
 
 ## Known limits
 
