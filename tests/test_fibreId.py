@@ -174,5 +174,60 @@ class ParkedTargetsTestCase(unittest.TestCase):
         np.testing.assert_array_equal(mcsRoutines.invisibleCobras(Design), [False, False, True, False, True, False])
 
 
+
+class ParkedReservationTestCase(unittest.TestCase):
+    """Cobra 0 working, hidden behind its dot and targeted next to the parked spot of cobra 1."""
+    centres = np.array([[0., 0.], [8., 0.]])
+    spot = (3.4, 0.)                             # 4.6 mm from cobra 1's centre, inside cobra 0's patrol
+
+    def setUp(self):
+        self.geometry = layout(self.centres)
+
+    def matchKeeping(self, parkedPos, radius):
+        centrePos, armLength, fids, dotPos, goodIdx, adjacent = self.geometry
+        points = np.array([[100, *self.spot]])
+        targets = np.array([[0, 3.45, 0.], [1, parkedPos.real, parkedPos.imag]])
+        return mcsRoutines.fibreIdKeepingParked(points, centrePos, armLength, targets, fids, dotPos, goodIdx,
+                                                adjacent, 'target', np.array([2]), np.array([parkedPos]), radius)
+
+    def testWorkingTargetCloserTakesTheSpot(self):
+        """Without the reservation the working cobra, targeted closer to the spot, takes it."""
+        result = match(self.centres, [(3.45, 0.), (3.5, 0.)], [self.spot])
+        self.assertEqual((result[0][0], result[1][0]), (100, -1))
+
+    def testParkedCobraKeepsItsSpot(self):
+        cobraMatch, nAmbiguous, nKept = self.matchKeeping(3.5 + 0j, 0.3)
+        self.assertEqual((nAmbiguous, nKept), (0, 1))
+        self.assertEqual([int(s) for s in cobraMatch[:, 1]], [-1, 100])
+        np.testing.assert_allclose(cobraMatch[1, 2:], [3.4, 0., 1.])
+
+    def testSpotBeyondTheRadiusNotReserved(self):
+        cobraMatch, nAmbiguous, nKept = self.matchKeeping(3.8 + 0j, 0.3)
+        self.assertEqual((nAmbiguous, nKept), (0, 0))
+        self.assertEqual(int(cobraMatch[0, 1]), 100)
+
+    def testParkedPositionsGiven(self):
+        """Given positions replace the Geometry_center; NaN ones and invisible cobras are left out."""
+        class Design:
+            COBRA_OK_MASK, COBRA_INVISIBLE_MASK = 0x1, 0x2
+            status = np.array([0x1, 0xc, 0xc, 0x42])
+            hasGeomCenter = np.array([False, True, True, True])
+            geoCenters = np.array([np.nan, 1 + 1j, 2 + 2j, 3 + 3j])
+
+        ids, positions = mcsRoutines.parkedTargets(Design, positions=np.array([9, 5 + 5j, np.nan, 7 + 7j]))
+        np.testing.assert_array_equal(ids, [2])
+        np.testing.assert_array_equal(positions, [5 + 5j])
+
+
+class HomeMatchesTestCase(unittest.TestCase):
+
+    def testRows(self):
+        ident = type('Ident', (), dict(spotIndex=np.array([1, -1, 0])))
+        centroids = np.array([[200, 1., 2.], [201, 3., 4.]])
+        dotPos = np.array([[0, 10., 10., 1.], [1, 20., 20., 1.], [2, 30., 30., 1.]])
+        rows = mcsRoutines.homeMatches(ident, centroids, dotPos)
+        np.testing.assert_array_equal(rows, [[1, 201, 3., 4., 1], [2, -1, 20., 20., 2], [3, 200, 1., 2., 1]])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -10,6 +10,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 import cv2
 import copy
+from ics.cobraCharmer.homeReference import matchNearest
 import yaml
 from scipy import optimize
 
@@ -121,24 +122,121 @@ def invisibleCobras(des):
     return (des.status & des.COBRA_INVISIBLE_MASK) != 0
 
 
-def parkedTargets(des):
-    """Where the fibre of each non-working, visible cobra is parked: its Geometry_center.
+def parkedTargets(des, positions=None):
+    """Where the fibre of each non-working, visible cobra is parked.
 
     Parameters
     ----------
     des : `ics.cobraCharmer.pfiDesign.PFIDesign`
+    positions : `numpy.ndarray` of `complex`, optional
+        Parked position per cobra (mm), NaN if unknown; by default the Geometry_center.
 
     Returns
     -------
     cobraIds : `numpy.ndarray` of `int`
-        One-based ids of the non-working, visible cobras with a Geometry_center.
+        One-based ids of the non-working, visible cobras with a parked position.
     positions : `numpy.ndarray` of `complex`
-        Their Geometry_center, mm.
+        Their parked position, mm.
     """
-    if not (hasattr(des, 'hasGeomCenter') and hasattr(des, 'geoCenters')):   # pfiDesign before Geometry_center
-        return np.zeros(0, dtype=int), np.zeros(0, dtype=complex)
-    parked = ((des.status & des.COBRA_OK_MASK) == 0) & ~invisibleCobras(des) & des.hasGeomCenter
-    return np.flatnonzero(parked) + 1, des.geoCenters[parked]
+    if positions is None:
+        if not (hasattr(des, 'hasGeomCenter') and hasattr(des, 'geoCenters')):   # pfiDesign before Geometry_center
+            return np.zeros(0, dtype=int), np.zeros(0, dtype=complex)
+        positions = np.where(des.hasGeomCenter, des.geoCenters, np.nan)
+    positions = np.asarray(positions, dtype=complex)
+    parked = ((des.status & des.COBRA_OK_MASK) == 0) & ~invisibleCobras(des) & np.isfinite(positions)
+    return np.flatnonzero(parked) + 1, positions[parked]
+
+
+def reserveParkedSpots(centroids, positions, radius):
+    """The spot each parked cobra keeps: the nearest within `radius` of its parked position, one to one.
+
+    Parameters
+    ----------
+    centroids : `numpy.ndarray`, (nSpots, >= 3)
+        spot id, x, y (mm).
+    positions : `numpy.ndarray` of `complex`
+        Parked positions, mm.
+    radius : `float`
+        mm.
+
+    Returns
+    -------
+    `numpy.ndarray` of `int`, row of `centroids` per parked position, -1 for none.
+    """
+    spots = centroids[:, 1] + 1j * centroids[:, 2]
+    return matchNearest(np.asarray(positions, dtype=complex), spots, radius)
+
+
+def fibreIdKeepingParked(centroids, centrePos, armLength, tarPos, fids, dotPos, goodIdx, adjacentCobras,
+                         fMethod, parkedIds, parkedPos, parkedRadius, invisible=None):
+    """`fibreId`, each parked cobra first keeping its spot (`reserveParkedSpots`), out of every other
+    cobra's candidates.
+
+    Parameters
+    ----------
+    centroids, ..., fMethod
+        As `fibreId`.
+    parkedIds : `numpy.ndarray` of `int`
+        One-based ids of the parked cobras.
+    parkedPos : `numpy.ndarray` of `complex`
+        Their parked positions, mm.
+    parkedRadius : `float`
+        mm.
+    invisible : `numpy.ndarray` of `bool`, optional
+        As `fibreId`.
+
+    Returns
+    -------
+    cobraMatch : `numpy.ndarray`, (nCobras, 5)
+        As `fibreId`; a parked cobra that kept its spot has flags 1.
+    nAmbiguous : `int`
+        As `fibreId`.
+    nKept : `int`
+        Parked cobras that kept a spot.
+    """
+    kept = reserveParkedSpots(centroids, parkedPos, parkedRadius)
+    hasSpot = kept >= 0
+    candidates = np.ones(len(centroids), dtype=bool)
+    candidates[kept[hasSpot]] = False
+    excluded = np.zeros(len(centrePos), dtype=bool) if invisible is None else np.array(invisible, dtype=bool)
+    excluded[np.asarray(parkedIds)[hasSpot] - 1] = True
+
+    cobraMatch, _, nAmbiguous = fibreId(centroids[candidates], centrePos, armLength, tarPos, fids, dotPos,
+                                        goodIdx, adjacentCobras, fMethod, invisible=excluded)
+    rows = np.asarray(parkedIds)[hasSpot] - 1
+    cobraMatch[rows, 1:4] = centroids[kept[hasSpot], :3]
+    cobraMatch[rows, 4] = 1
+    return cobraMatch, nAmbiguous, int(hasSpot.sum())
+
+
+def homeMatches(ident, centroids, dotPos):
+    """cobra_match rows (cobra id, spot id, x, y, flags) of a home frame identified by reference.
+
+    Parameters
+    ----------
+    ident : `ics.cobraCharmer.homeReference.Identification`
+        Identification of the spots `centroids`.
+    centroids : `numpy.ndarray`, (nSpots, >= 3)
+        spot id, x, y (mm).
+    dotPos : `numpy.ndarray`, (nCobras, >= 3)
+        dot id, x, y (mm).
+
+    Returns
+    -------
+    `numpy.ndarray`, (nCobras, 5): a matched cobra has its spot and flags 1, any other spot id -1, its
+    dot position and flags 2, as `fibreId`.
+    """
+    nCobras = len(ident.spotIndex)
+    cobraMatch = np.empty((nCobras, 5), dtype='f4')
+    cobraMatch[:, 0] = np.arange(1, nCobras + 1)
+    hit = ident.spotIndex >= 0
+    rows = ident.spotIndex[hit]
+    cobraMatch[hit, 1:4] = centroids[rows, :3]
+    cobraMatch[hit, 4] = 1
+    cobraMatch[~hit, 1] = -1
+    cobraMatch[~hit, 2:4] = dotPos[~hit, 1:3]
+    cobraMatch[~hit, 4] = 2
+    return cobraMatch
 
 
 def withParkedTargets(tarPos, cobraIds, positions):
