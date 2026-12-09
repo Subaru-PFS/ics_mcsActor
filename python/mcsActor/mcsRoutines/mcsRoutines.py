@@ -106,6 +106,70 @@ def readCobraGeometry(des,dotData):
 
     return centrePos, armLength, dotPos, goodIdx, des
 
+
+def invisibleCobras(des):
+    """Whether each cobra's fibre cannot be seen (COBRA_INVISIBLE_MASK), in cobra order.
+
+    Parameters
+    ----------
+    des : `ics.cobraCharmer.pfiDesign.PFIDesign`
+
+    Returns
+    -------
+    `numpy.ndarray` of `bool`, (nCobras,)
+    """
+    return (des.status & des.COBRA_INVISIBLE_MASK) != 0
+
+
+def parkedTargets(des):
+    """Where the fibre of each non-working, visible cobra is parked: its Geometry_center.
+
+    Parameters
+    ----------
+    des : `ics.cobraCharmer.pfiDesign.PFIDesign`
+
+    Returns
+    -------
+    cobraIds : `numpy.ndarray` of `int`
+        One-based ids of the non-working, visible cobras with a Geometry_center.
+    positions : `numpy.ndarray` of `complex`
+        Their Geometry_center, mm.
+    """
+    if not (hasattr(des, 'hasGeomCenter') and hasattr(des, 'geoCenters')):   # pfiDesign before Geometry_center
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=complex)
+    parked = ((des.status & des.COBRA_OK_MASK) == 0) & ~invisibleCobras(des) & des.hasGeomCenter
+    return np.flatnonzero(parked) + 1, des.geoCenters[parked]
+
+
+def withParkedTargets(tarPos, cobraIds, positions):
+    """`tarPos` with the targets of `cobraIds` moved to `positions`.
+
+    Parameters
+    ----------
+    tarPos : `numpy.ndarray`, (N, 3)
+        cobra id, x, y (mm), in any row order.
+    cobraIds : `numpy.ndarray` of `int`
+    positions : `numpy.ndarray` of `complex`
+        mm.
+
+    Returns
+    -------
+    targets : `numpy.ndarray`, (N, 3)
+        A copy of `tarPos`, the rows of `cobraIds` replaced.
+    nReplaced : `int`
+        Rows replaced (cobras of `cobraIds` absent from `tarPos` are skipped).
+    """
+    targets = np.array(tarPos, dtype=float, copy=True)
+    row = {int(c): i for i, c in enumerate(targets[:, 0])}
+    nReplaced = 0
+    for cobraId, z in zip(cobraIds, positions):
+        i = row.get(int(cobraId))
+        if i is not None:
+            targets[i, 1], targets[i, 2] = z.real, z.imag
+            nReplaced += 1
+    return targets, nReplaced
+
+
 def makeAdjacentList(ff, armLength):
     """
 
@@ -164,15 +228,19 @@ def recordFiducialMatches(ffid, bit, fidMask, fidSpot):
 
 
 def fibreId(centroids, centrePos, armLength, tarPos, fids, dotPos,
-            goodIdx, adjacentCobras, fMethod, targetSize=2.0):
+            goodIdx, adjacentCobras, fMethod, targetSize=2.0, invisible=None):
 
-    """ do the fibre identification. """
+    """ do the fibre identification.
+
+    invisible: optional boolean array in cobra order; those cobras are never matched to a spot and come
+    out like any cobra without one.
+    """
     
     centers = centrePos
     points = centroids
     nPoints = len(centroids)
     nCobras = len(centrePos)
-    arms = armLength
+    arms = armLength if invisible is None else np.where(invisible, -np.inf, armLength)
     fidPos =  np.array([fids['fiducialId'],fids['x_mm'],fids['y_mm']]).T
 
     anyChange = 0
