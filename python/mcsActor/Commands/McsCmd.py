@@ -883,6 +883,10 @@ class McsCmd(object):
         cmd.inform(f'text="loading XML from butler"')
         cmd.inform(f'text="loading DOT location from butler"')
         self.centrePos, self.armLength, self.dotPos, self.goodIdx, self.calibModel = mcsTools.readCobraGeometry(pfi, dots)
+        self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel)
+        self.invisible = mcsTools.invisibleCobras(self.calibModel)
+        cmd.inform(f'text="{len(self.parkedIds)} parked cobras matched against their Geometry_center; '
+                   f'{int(self.invisible.sum())} invisible cobras left out of the matching"')
 
         # not used anymore.
         # fids = self.butler.get('fiducials')
@@ -1073,7 +1077,8 @@ class McsCmd(object):
         self.mmCentroids[:,1], self.mmCentroids[:,2] = self.pfiTrans.mcsToPfi(self.centroids[:,1],
                                                                               self.centroids[:,2])
         # a frame with targets in cobra_target is matched against them; any other one against
-        # fake targets written here: the previous positions under fMethod=previous, else the centres.
+        # fake targets written here: the previous positions under fMethod=previous, else the centres,
+        # with the parked cobras at their Geometry_center in both cases.
         isCommanded = len(dbTools.loadTargetsFromDB(db, int(frameId))) > 0
         fMethod = 'target' if isCommanded else self.fMethod
 
@@ -1084,10 +1089,14 @@ class McsCmd(object):
             if self.fMethod == 'previous' and self.prevPos is not None:
                 fakeTargets = self.prevPos[:, 1] + self.prevPos[:, 2] * 1j
             else:
-                fakeTargets = self.calibModel.centers
+                fakeTargets = self.calibModel.centers.copy()
+            fakeTargets[self.parkedIds - 1] = self.parkedPos
             dbTools.writeFakeTargetToDB(db, fakeTargets, int(frameId))
 
-        tarPos = dbTools.loadTargetsFromDB(db, int(frameId))
+        # a broken cobra's target is where its fibre is parked, whatever cobra_target holds for it
+        tarPos, nParked = mcsTools.withParkedTargets(dbTools.loadTargetsFromDB(db, int(frameId)),
+                                                     self.parkedIds, self.parkedPos)
+        cmd.debug(f'text="{nParked} parked cobras targeted at their Geometry_center"')
 
         # do the identification
         cmd.inform(f'text="Starting Fiber ID"')
@@ -1096,7 +1105,7 @@ class McsCmd(object):
                                                              self.armLength, tarPos,
                                                              self.fids, self.dotPos,
                                                              self.goodIdx, self.adjacentCobras,
-                                                             fMethod)
+                                                             fMethod, invisible=self.invisible)
 
         # cobras left with several candidate spots: the input is very unexpected, such as
         # targets outside the patrol region.

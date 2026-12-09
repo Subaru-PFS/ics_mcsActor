@@ -18,13 +18,13 @@ def layout(centres):
     return centrePos, armLength, fids, np.zeros((nCobra, 4)), np.arange(nCobra), adjacent
 
 
-def match(centres, targets, spots):
+def match(centres, targets, spots, invisible=None):
     """cobra index -> (spot_id, flags) from fibreId; spot k has spot_id 100+k."""
     centrePos, armLength, fids, dotPos, goodIdx, adjacent = layout(np.asarray(centres, dtype=float))
     points = np.column_stack([100 + np.arange(len(spots)), np.asarray(spots, dtype=float)])
     tarPos = np.column_stack([np.arange(len(targets)), np.asarray(targets, dtype=float)])
     cobraMatch, _, nAmbiguous = mcsRoutines.fibreId(points, centrePos, armLength, tarPos, fids, dotPos,
-                                                    goodIdx, adjacent, 'target')
+                                                    goodIdx, adjacent, 'target', invisible=invisible)
     assert nAmbiguous == 0
     return {i: (int(row[1]), int(row[4])) for i, row in enumerate(cobraMatch)}
 
@@ -84,6 +84,94 @@ class FibreIdTestCase(unittest.TestCase):
             lists = unassigned(nPoints, nCobras, [[0], [1]], [[0], [1]])
             mcsRoutines.lastPassDist(*lists, points, points, None, None, 't', np.zeros(2, dtype=int), 0,
                                      np.arange(2))
+
+
+    def testParkedSpotKeptByBrokenCobra(self):
+        """A broken cobra's parked spot inside a hidden neighbour's patrol: with the broken cobra targeted at its
+        centre the neighbour takes it; targeted at where it is parked, the broken cobra keeps it."""
+        centres = [(0., 0.), (8., 0.)]           # 0: working, hidden behind its dot; 1: broken
+        parked = (3.4, 0.)                       # 4.6 mm from cobra 1's centre, inside cobra 0's patrol
+        spots = [parked]
+        working = (2.5, 0.)
+
+        self.assertEqual(match(centres, [working, centres[1]], spots)[0][0], 100)
+        result = match(centres, [working, parked], spots)
+        self.assertEqual((result[0][0], result[1][0]), (-1, 100))
+
+    def testInvisibleCobraNotMatched(self):
+        """A cobra flagged invisible takes no spot, even the only one in its patrol."""
+        centres = [(0., 0.), (20., 0.)]
+        spots = [(1., 0.), (21., 0.)]
+        targets = [(1., 0.), (21., 0.)]
+
+        result = match(centres, targets, spots, invisible=np.array([True, False]))
+        self.assertEqual((result[0][0], result[1][0]), (-1, 101))
+
+    def testInvisibleCobraLeavesSpotToNeighbour(self):
+        """A spot in the patrols of an invisible cobra and of a working one goes to the working one."""
+        centres = [(0., 0.), (8., 0.)]
+        spots = [(4., 0.)]
+        targets = [(4., 0.), (12., 0.)]          # the invisible cobra is targeted right at the spot
+
+        result = match(centres, targets, spots, invisible=np.array([True, False]))
+        self.assertEqual((result[0][0], result[1][0]), (-1, 100))
+
+
+class ParkedTargetsTestCase(unittest.TestCase):
+
+    def testReplacedByCobraId(self):
+        """Targets are replaced by cobra id, whatever the row order; ids absent from the table are skipped."""
+        tarPos = np.array([[3, 30., 0.], [1, 10., 0.], [2, 20., 0.]])
+        targets, n = mcsRoutines.withParkedTargets(tarPos, np.array([1, 5]), np.array([1. + 1j, 5. + 5j]))
+
+        self.assertEqual(n, 1)
+        np.testing.assert_array_equal(targets, [[3, 30., 0.], [1, 1., 1.], [2, 20., 0.]])
+        np.testing.assert_array_equal(tarPos[1], [1, 10., 0.])
+
+    def testFromModelToMatch(self):
+        """The McsCmd chain: parked and invisible cobras read from the model, targets overridden by cobra id,
+        fibreId run with the invisible mask."""
+        class Design:
+            COBRA_OK_MASK, COBRA_INVISIBLE_MASK = 0x1, 0x2
+            status = np.array([0x1, 0xc, 0x2])      # working; broken, parked at x=3.4; invisible
+            hasGeomCenter = np.array([False, True, False])
+            geoCenters = np.array([np.nan, 3.4 + 0j, np.nan])
+
+        centrePos, armLength, fids, dotPos, goodIdx, adjacent = layout(np.array([[0., 0.], [8., 0.], [-8., 0.]]))
+        # cobra_target rows (cobra id, x, y), out of order; fps writes the broken cobra's centre
+        tarPos = np.array([[3, -8., 0.], [1, 2.5, 0.], [2, 8., 0.]])
+        targets, n = mcsRoutines.withParkedTargets(tarPos, *mcsRoutines.parkedTargets(Design))
+        targets = targets[np.argsort(targets[:, 0])]
+        targets[:, 0] -= 1
+        # the parked spot, inside the hidden working cobra's patrol; a stray spot only the invisible cobra reaches
+        points = np.array([[100, 3.4, 0.], [101, -11., 0.]])
+        cobraMatch, _, nAmbiguous = mcsRoutines.fibreId(points, centrePos, armLength, targets, fids, dotPos,
+                                                        goodIdx, adjacent, 'target',
+                                                        invisible=mcsRoutines.invisibleCobras(Design))
+        self.assertEqual((n, nAmbiguous), (1, 0))
+        self.assertEqual([int(s) for s in cobraMatch[:, 1]], [-1, 100, -1])
+
+    def testNoGeometryCenterInModel(self):
+        """A model without Geometry_center gives no parked cobra."""
+        class Design:
+            COBRA_OK_MASK, COBRA_INVISIBLE_MASK = 0x1, 0x2
+            status = np.array([0x1, 0xc])
+
+        ids, positions = mcsRoutines.parkedTargets(Design)
+        self.assertEqual((len(ids), len(positions)), (0, 0))
+
+    def testParkedAndInvisibleFromStatus(self):
+        """Parked: not OK, not invisible, with a Geometry_center.  Invisible: the invisible bit, whatever else."""
+        class Design:
+            COBRA_OK_MASK, COBRA_INVISIBLE_MASK = 0x1, 0x2
+            status = np.array([0x1, 0x8, 0x12, 0x10, 0x42, 0xc])
+            hasGeomCenter = np.array([False, True, True, True, True, False])
+            geoCenters = np.arange(6) * (1 + 1j)
+
+        ids, positions = mcsRoutines.parkedTargets(Design)
+        np.testing.assert_array_equal(ids, [2, 4])
+        np.testing.assert_array_equal(positions, [1 + 1j, 3 + 3j])
+        np.testing.assert_array_equal(mcsRoutines.invisibleCobras(Design), [False, False, True, False, True, False])
 
 
 if __name__ == '__main__':
