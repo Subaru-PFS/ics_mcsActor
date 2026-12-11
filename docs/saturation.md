@@ -14,7 +14,7 @@ is therefore a function of the row, computed for the worst phase a frame can hav
 (`saturation.rowThresholds`). The clip level drifts, about −1.5 ADU per day in 2026 for no known
 reason, and is configuration (`clipLevel`). The threshold is set 5% below it (`thresholdFactor` 0.95),
 a margin of about three months of drift counted from the date of the measurement: the level should be
-re-measured every two to three months.
+re-measured every two to three months, with `iic measureClipLevel` (`docs/clipLevel.md`).
 
 The longer the exposure, the larger the share of a row's light that its most exposed read holds;
 exposure time does not reduce saturation, only the fiducial LED or BIA brightness does.
