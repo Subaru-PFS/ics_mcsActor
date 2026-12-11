@@ -40,12 +40,16 @@ import mcsActor.mcsRoutines.fiducials as fiducials
 import mcsActor.mcsRoutines.dbRoutinesMCS as dbTools
 import mcsActor.mcsRoutines.spotMeasurement as spotMeasurement
 import mcsActor.mcsRoutines.saturation as saturation
+import mcsActor.mcsRoutines.clipLevel as clipLevel
 from pfs.utils.datamodel.mcs import MCSSpotFlags
 import multiprocessing
 
 from pfs.utils import butler
 
 class McsCmd(object):
+    frameWaitTime = 30.0
+    """Longest wait (s) for a frame to be on disk and readable, as it may still be being written."""
+
 
     def __init__(self, actor):
         # This lets us access the rest of the actor.
@@ -121,7 +125,8 @@ class McsCmd(object):
             ('resetGeometryFile', '', self.resetGeometryFile),
             ('resetPosition', '', self.resetPosition),
             ('setGeometryFile', '<geomFile>', self.setGeometryFile),
-            ('setDb', '[<hostname>] [<username>] [<port>] [<db>]', self.setDb)
+            ('setDb', '[<hostname>] [<username>] [<port>] [<db>]', self.setDb),
+            ('measureClipLevel', '<frameIds> [<nExposures>]', self.measureClipLevel),
         ]
 
         # Define typed command arguments for the above commands.
@@ -130,6 +135,9 @@ class McsCmd(object):
                                         keys.Key("expType", types.String(), help="The exposure type"),
                                         keys.Key("cameraName", types.String(), help="The camera used for MCS"),
                                         keys.Key("frameId", types.Int(), help="exposure frameID"),
+                                        keys.Key("frameIds", types.Int() * (1,),
+                                                 help="frames of a ramp of the light, dimmest level first"),
+                                        keys.Key("nExposures", types.Int(), help="frames per level of a ramp"),
                                         keys.Key("rerunFrameId", types.Int(), help="exposure frameID to reprocess"),
                                         keys.Key("filename", types.String(), help="exposure filename"),
                                         keys.Key("fwhmx", types.Float(), help="X fwhm for centroid routine"),
@@ -918,6 +926,95 @@ class McsCmd(object):
         except Exception as e:
             self.logger.exception(f'failed to report the saturated {what}')
             cmd.warn(f'text={qstr(f"failed to report the saturated {what} of frame {frameId}: {e}")}')
+
+    def measureClipLevel(self, cmd):
+        """Measure the clip level of the reads on frames taken with the light ramped up.
+
+        `mcs measureClipLevel frameIds=... [nExposures=N]`: the frames, N per level (2 by default), dimmest
+        level first, as written to disk. Generates clipLevel; the clip level the number of reads holding light
+        is read against is the configured saturation clipLevel. See docs/clipLevel.md.
+        """
+        cmdKeys = cmd.cmd.keywords
+        frameIds = [int(frameId) for frameId in cmdKeys['frameIds'].values]
+        nExposures = cmdKeys['nExposures'].values[0] if 'nExposures' in cmdKeys else 2
+
+        try:
+            groups = clipLevel.levelGroups(frameIds, nExposures)
+            clipGuess = float((self.actor.actorConfig.get('saturation') or {})['clipLevel'])
+            if not (np.isfinite(clipGuess) and clipGuess > 0):
+                raise ValueError(f'the configured clipLevel ({clipGuess}) must be positive')
+            clip = self._measureClipLevel(cmd, groups, clipGuess)
+        except Exception as e:
+            self.logger.exception('failed to measure the clip level')
+            cmd.fail(f'text={qstr(f"failed to measure the clip level: {e}")}')
+            return
+
+        cmd.inform(clipLevel.clipKeyword(frameIds, clip))
+        if clip.nReads > 2:
+            cmd.warn(f'text="{clip.nReads} reads per frame: how many hold light is ambiguous, use 0.8 s frames"')
+        if clip.nPixels < clipLevel.MIN_PIXELS:
+            cmd.warn(f'text="only {clip.nPixels} pixels clipped in every read that holds light: the brightest '
+                     f'level clips the pixels whose clip is lowest, and the median is low"')
+        cmd.finish(f'text="clip level {clip.clipLevel:.1f} ADU, configured {clipGuess:.1f} ADU"')
+
+    def _measureClipLevel(self, cmd, groups, clipGuess):
+        """Spots' cores in every frame of a ramp, and the clip level they give.
+
+        Parameters
+        ----------
+        cmd : `actorcore.Command`
+        groups : `list` of `list` of `int`
+            Frames of each level, dimmest level first.
+        clipGuess : `float`
+            Configured clip level (ADU above the bias, one read).
+
+        Returns
+        -------
+        `clipLevel.ClipMeasurement`
+        """
+        reference = groups[-1][-1]
+
+        class Quiet:
+            def inform(self, text):
+                pass
+
+            warn = inform
+
+        quiet = Quiet()
+
+        def read(frameId):
+            """The frame, read again while it is missing or unreadable, quietly until frameWaitTime is up."""
+            deadline = time.time() + self.frameWaitTime
+            while time.time() < deadline:
+                try:
+                    _, _, image, expTime = self._loadExistingFrame(quiet, frameId)
+                    return image, expTime
+                except (RuntimeError, OSError):
+                    time.sleep(1.0)
+            _, _, image, expTime = self._loadExistingFrame(cmd, frameId)
+            return image, expTime
+
+        # the spots, and their positions, are those of the last frame of the brightest level.
+        referenceImage, exptime = read(reference)
+        exptime = float(exptime)
+        spots, _ = spotMeasurement.measureSpots(referenceImage, self.centParms)
+        x, y = spots[:, 1], spots[:, 2]
+        cmd.inform(f'text="{len(x)} spots in frame {reference}"')
+
+        cores = []
+        for group in groups:
+            levelCores = []
+            for frameId in group:
+                if frameId == reference:
+                    image = referenceImage
+                else:
+                    image, expTime = read(frameId)
+                    if not np.isclose(float(expTime), exptime):
+                        raise ValueError(f'frame {frameId} has an exposure time of {expTime} s, not {exptime} s')
+                levelCores.append(clipLevel.coreBoxes(image, x, y))
+            cores.append(levelCores)
+
+        return clipLevel.measureClip(np.array(cores), exptime, clipGuess)
 
     def dumpCentroidtoDB(self, cmd, frameId, spotFlags):
         """Write the frame's centroids, with their MCSSpotFlags bits, to the database."""
