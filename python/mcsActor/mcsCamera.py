@@ -7,6 +7,59 @@ import os
 import shutil
 
 
+CANON_SHAPE = (5778, 8960)
+"""(rows, columns) of a Canon coadd."""
+
+
+def _quote(text):
+    """text made safe inside a double-quoted keyword value."""
+    return text.replace('"', "'").replace('\n', ' ').strip()
+
+
+def runCanonexp(cmd, args, cwd):
+    """Run canonexp and return its stdout.
+
+    canonexp writes its warnings (an image shift, the retries) to stderr and exits non-zero when the
+    exposure failed, so success is judged on the exit status alone: each stderr line is reported, as a
+    warning when it is one, and a non-zero exit raises.
+
+    Parameters
+    ----------
+    cmd : `actorcore.Command` or None
+    args : `list` of `str`
+        Arguments after ``canonexp``.
+    cwd : `str`
+        Working directory.
+
+    Returns
+    -------
+    `bytes`
+        stdout of canonexp.
+
+    Raises
+    ------
+    RuntimeError
+        canonexp could not be started or exited with a non-zero status.
+    """
+    try:
+        p = sub.Popen(['canonexp'] + list(args), cwd=cwd, stdout=sub.PIPE, stderr=sub.PIPE)
+    except OSError as e:
+        raise RuntimeError(f'canonexp could not be started: {e}') from e
+    output, errors = p.communicate()
+
+    lines = [line.strip() for line in (errors or b'').decode('utf-8', 'replace').splitlines() if line.strip()]
+    if cmd is not None:
+        for line in lines:
+            report = cmd.warn if ('Warning' in line or 'Error' in line) else cmd.inform
+            report(f'text="canonexp: {_quote(line)}"')
+
+    if p.returncode != 0:
+        detail = lines[-1] if lines else 'no message'
+        raise RuntimeError(f'canonexp exited with status {p.returncode}: {_quote(detail)}')
+
+    return output
+
+
 class Camera(object):
     pass
 
@@ -78,9 +131,7 @@ class mcsCamera(Camera):
             # Command camera to do exposure sequence
             slicename = filename[0:33]+'_'
             cmd.inform('text="slice name: %s"' % (slicename))
-            p = sub.Popen(['canonexp', '-e', expType, '-f', slicename, '-t', str(expTime), '-c'],
-                          cwd=self.coaddDir, bufsize=1, stdout=sub.PIPE, stderr=sub.PIPE)
-            output, errors = p.communicate()
+            output = runCanonexp(cmd, ['-e', expType, '-f', slicename, '-t', str(expTime), '-c'], self.coaddDir)
             t2 = time.time()
 
         if expType in ('flat') and expTime > 0:
@@ -93,14 +144,15 @@ class mcsCamera(Camera):
             output, errors = p.communicate()
 
             expType = 'flat'
-            p = sub.Popen(['canonexp', '-e', expType, '-f', slicename, '-t', str(expTime), '-c'],
-                          cwd=self.coaddDir, bufsize=1, stdout=sub.PIPE, stderr=sub.PIPE)
-            output, errors = p.communicate()
-            cmd.inform('text="taking exposure"')
-
-            p = sub.Popen(['shutter', '-c'], bufsize=1, stdout=sub.PIPE, stderr=sub.PIPE)
-            output, errors = p.communicate()
-            cmd.inform('text="shutter closed"')
+            try:
+                cmd.inform('text="taking exposure"')
+                output = runCanonexp(cmd, ['-e', expType, '-f', slicename, '-t', str(expTime), '-c'],
+                                     self.coaddDir)
+            finally:
+                # the shutter is closed even when the exposure failed
+                p = sub.Popen(['shutter', '-c'], bufsize=1, stdout=sub.PIPE, stderr=sub.PIPE)
+                p.communicate()
+                cmd.inform('text="shutter closed"')
             t2 = time.time()
 
         if expType in ('test', 'object') and expTime > 0:
@@ -110,14 +162,14 @@ class mcsCamera(Camera):
             slicename = filename[0:33]+'_'
             cmd.inform('text="slice name: %s"' % (slicename))
             
-            p = sub.Popen(['canonexp', '-e', expType, '-f', '-', '-t', str(expTime), '-c','--noheader'],
-                cwd=self.coaddDir, stdout=sub.PIPE, stderr=sub.PIPE)
-            
-            output, errors = p.communicate()
-            if errors is not None:
-                cmd.warn(f'text="exposure command failed with error: {errors}"')
+            output = runCanonexp(cmd, ['-e', expType, '-f', '-', '-t', str(expTime), '-c', '--noheader'],
+                                 self.coaddDir)
+            expected = 2 * CANON_SHAPE[0] * CANON_SHAPE[1]
+            if len(output) != expected:
+                raise RuntimeError(f'canonexp returned {len(output)} bytes, not the {expected} of a '
+                                   f'{CANON_SHAPE[1]}x{CANON_SHAPE[0]} image')
 
-            data=np.frombuffer(output, dtype='u2').reshape((5778, 8960))
+            data = np.frombuffer(output, dtype='<u2').reshape(CANON_SHAPE)
             
             t2 = time.time()
 
