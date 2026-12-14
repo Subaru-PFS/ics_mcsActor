@@ -236,8 +236,8 @@ struct centroids *centroid(int *image, int n_x, int n_y, int thresh1, int thresh
     runs the threads, combines and filters the outputs.
 
     Returns the spots, *np of them, in the order of the subimages; NULL with *np = -1 when memory for the
-    subimages, the windowed centroids or the merge is short (the region search does not check its own
-    allocations). */
+    subimages, the windowed centroids or the merge is short. When memory is short in the region search, a
+    region is left unsplit or a spot is dropped, and the allocations of its queue are not checked. */
 
   // Initialize output structure
   struct centroids *output = NULL; 
