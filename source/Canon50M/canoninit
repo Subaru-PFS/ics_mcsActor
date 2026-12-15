@@ -1,4 +1,4 @@
-#! /bin/bash 
-set CANONPATH = /home/chyan/Canon50M/
-/opt/EDTpdv/initcam -f /home/chyan/Canon50M/canon-8960x5778.cfg
+#! /bin/bash
+# the camera config is the one mcsActor uses: $ICS_MCSACTOR_DIR/etc
+/opt/EDTpdv/initcam -f "${ICS_MCSACTOR_DIR:?setup ics_mcsActor first}/etc/canon-8960x5778.cfg"
 shutter -o
