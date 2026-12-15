@@ -170,7 +170,7 @@ void *OpenShutterTime(void *arg)
 int WriteFitsImage(char *filename, int height, int width, u_char * image_p, int exptime)
 {
     fitsfile *fptr;       /* pointer to the FITS file, defined in fitsio.h */
-    int status, ii;
+    int status;
     long  fpixel, nelements, exposure;
     unsigned short *array=NULL;
 
@@ -355,7 +355,7 @@ printUsageSyntax(char *prgname) {
  * (some versions also need pdv_timeout_restart() after a timeout).
  */
 static int
-acquireSequence(PdvDev *pdv_p, u_char **bufs, int loops, int imagesize,
+acquireSequence(PdvDev pdv_p, u_char **bufs, int loops, int imagesize,
                 int exptime, int verbose)
 {
 	pthread_t id;
@@ -427,8 +427,8 @@ int main(int argc, char *argv[]){
     int    flag = 0;
 	int    attempt, rc = -1;
 
-    // PdvDev must be a pointer type
-    PdvDev *pdv_p = NULL;
+    // PdvDev is itself a pointer type (typedef struct edt_device *PdvDev in libpdv.h)
+    PdvDev pdv_p = NULL;
 
     u_char **bufs;
 
@@ -436,10 +436,8 @@ int main(int argc, char *argv[]){
 	float  nloops = 0;
 
     char   *file = NULL;
-	char   *basename = NULL;
 	char   *unitstr = "0";
 	char   edt_devname[256];
-    char   errstr[64];
     char   string[256];
     char   *etype=NULL;
 
