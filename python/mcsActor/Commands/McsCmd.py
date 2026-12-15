@@ -40,6 +40,7 @@ import mcsActor.windowedCentroid.centroid as centroid
 import mcsActor.mcsRoutines.mcsRoutines as mcsTools
 import mcsActor.mcsRoutines.fiducials as fiducials
 import mcsActor.mcsRoutines.dbRoutinesMCS as dbTools
+import mcsActor.mcsRoutines.shiftTest as shiftTest
 import multiprocessing
 
 from pfs.utils import butler
@@ -84,6 +85,10 @@ class McsCmd(object):
 
         self.homeReference = None
 
+        # shiftTest runs in this thread; stopShiftTest sets the event.
+        self.shiftTestThread = None
+        self.shiftTestStop = threading.Event()
+
         self.fids = None
         self.fidsGood = None
         self.fidsOuterRing = None
@@ -127,6 +132,8 @@ class McsCmd(object):
             ('setGeometryFile', '<geomFile>', self.setGeometryFile),
             ('setDb', '[<hostname>] [<username>] [<port>] [<db>]', self.setDb),
             ('homeReference', '[@refresh]', self.homeReferenceStatus),
+            ('shiftTest', '[<nExp>] [<expTime>] [<outdir>] [@initcam] [@resume]', self.shiftTestCmd),
+            ('stopShiftTest', '', self.stopShiftTest),
         ]
 
         # Define typed command arguments for the above commands.
@@ -170,6 +177,8 @@ class McsCmd(object):
                                         keys.Key("username", types.String(), help="DB name"),
                                         keys.Key("db", types.String(), help="DB name"),
                                         keys.Key("port", types.Int(), help="DB port"),
+                                        keys.Key("nExp", types.Int(), help="number of exposures"),
+                                        keys.Key("outdir", types.String(), help="output directory"),
                                         )
 
     def setDb(self, cmd):
@@ -790,6 +799,72 @@ class McsCmd(object):
                 self.writeFITS(fileIds, hdr, image, cmd)
 
         cmd.finish('text="expose command finished"')
+
+    def shiftTestRunning(self):
+        return self.shiftTestThread is not None and self.shiftTestThread.is_alive()
+
+    def shiftTestCmd(self, cmd):
+        """Repeat co-added exposures to look for the image shift (INSTRM-2693) and write a report.
+
+        Runs canonexp as expose does, without the BIA, in a thread: the command finishes when the
+        test does, with the verdict and the report's path. Nothing else may use the camera meanwhile.
+        stopShiftTest ends it after the current exposure; resume continues a run in the same outdir.
+        """
+        cmdKeys = cmd.cmd.keywords
+        if self.actor.cameraName != 'canon_50m':
+            cmd.fail(f'text="shiftTest needs the Canon camera, not {self.actor.cameraName}"')
+            return
+        if self.shiftTestRunning():
+            cmd.fail('text="a shiftTest is already running"')
+            return
+
+        nExp = cmdKeys['nExp'].values[0] if 'nExp' in cmdKeys else 1000
+        expTime = int(round(cmdKeys['expTime'].values[0] * 1000)) if 'expTime' in cmdKeys else 4800
+        if 'outdir' in cmdKeys:
+            outdir = os.path.expanduser(cmdKeys['outdir'].values[0])
+        else:
+            outdir = os.path.expanduser(datetime.datetime.now().strftime('~/shiftTest_%Y%m%dT%H%M%S'))
+        initcam = 'initcam' in cmdKeys
+        resume = 'resume' in cmdKeys
+        config = str(pathlib.Path(os.environ['ICS_MCSACTOR_DIR'], 'etc', 'canon-8960x5778.cfg'))
+
+        if nExp < 1:
+            cmd.fail('text="nExp must be at least 1"')
+            return
+        if not 0 < expTime <= shiftTest.MAX_EXPTIME:
+            cmd.fail(f'text="expTime must be in (0, {shiftTest.MAX_EXPTIME / 1000:g}] s"')
+            return
+
+        def report(line, level='inform'):
+            line = str(line).replace('"', "'").replace('\n', ' ')
+            getattr(cmd, level)(f'text="shiftTest: {line}"')
+
+        def worker():
+            try:
+                result = shiftTest.run(outdir, n=nExp, exptime=expTime, config=config, initcam=initcam,
+                                       resume=resume, log=report,
+                                       warn=lambda line: report(line, 'warn'),
+                                       stop=self.shiftTestStop)
+            except Exception as e:
+                self.logger.exception('shiftTest failed')
+                cmd.fail(f'text="shiftTest failed: {str(e).replace(chr(34), chr(39))}"')
+                return
+            cmd.finish(f'text="shiftTest {result["verdict"]}: {result["nFlagged"]} of {result["n"]} '
+                       f'exposures flagged; report in {result["path"]}"')
+
+        self.shiftTestStop.clear()
+        report(f'{nExp} exposures of {expTime} ms into {outdir}'
+               f'{"; initcam with " + config if initcam else ""}{"; resuming" if resume else ""}')
+        self.shiftTestThread = threading.Thread(target=worker, name='shiftTest', daemon=True)
+        self.shiftTestThread.start()
+
+    def stopShiftTest(self, cmd):
+        """Stop a running shiftTest after its current exposure; it still writes its report."""
+        if not self.shiftTestRunning():
+            cmd.fail('text="no shiftTest is running"')
+            return
+        self.shiftTestStop.set()
+        cmd.finish('text="shiftTest stops after the current exposure"')
 
     def identifyFibres(self, cmd, frameId, zenithAngle, insRot, homeReference=False):
         """Establish the MCS-to-PFI transform and match the frame's spots to cobras.
