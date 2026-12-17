@@ -209,36 +209,6 @@ def fibreIdKeepingParked(centroids, centrePos, armLength, tarPos, fids, dotPos, 
     return cobraMatch, nAmbiguous, int(hasSpot.sum())
 
 
-def homeMatches(ident, centroids, dotPos):
-    """cobra_match rows (cobra id, spot id, x, y, flags) of a home frame identified by reference.
-
-    Parameters
-    ----------
-    ident : `ics.cobraCharmer.homeReference.Identification`
-        Identification of the spots `centroids`.
-    centroids : `numpy.ndarray`, (nSpots, >= 3)
-        spot id, x, y (mm).
-    dotPos : `numpy.ndarray`, (nCobras, >= 3)
-        dot id, x, y (mm).
-
-    Returns
-    -------
-    `numpy.ndarray`, (nCobras, 5): a matched cobra has its spot and flags 1, any other spot id -1, its
-    dot position and flags 2, as `fibreId`.
-    """
-    nCobras = len(ident.spotIndex)
-    cobraMatch = np.empty((nCobras, 5), dtype='f4')
-    cobraMatch[:, 0] = np.arange(1, nCobras + 1)
-    hit = ident.spotIndex >= 0
-    rows = ident.spotIndex[hit]
-    cobraMatch[hit, 1:4] = centroids[rows, :3]
-    cobraMatch[hit, 4] = 1
-    cobraMatch[~hit, 1] = -1
-    cobraMatch[~hit, 2:4] = dotPos[~hit, 1:3]
-    cobraMatch[~hit, 4] = 2
-    return cobraMatch
-
-
 def withParkedTargets(tarPos, cobraIds, positions):
     """`tarPos` with the targets of `cobraIds` moved to `positions`.
 

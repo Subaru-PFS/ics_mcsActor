@@ -44,9 +44,9 @@ import multiprocessing
 
 from pfs.utils import butler
 
-# actorConfig['homeReference'] overrides these; the identification of a cobraHome frame by reference takes
-# IDENTIFY_KEYS and its checks CHECK_KEYS from it, their defaults being those of ics.cobraCharmer.homeReference
-HOME_REFERENCE_DEFAULTS = dict(parkedRadius=0.3, maxAgeDays=7.0)
+# actorConfig['homeReference'] overrides these; the identification of a home reference takes IDENTIFY_KEYS and
+# its checks CHECK_KEYS from it, their defaults being those of ics.cobraCharmer.homeReference
+HOME_REFERENCE_DEFAULTS = dict(parkedRadius=0.3)
 IDENTIFY_KEYS = ('matchRadius', 'maxResidual', 'maxParkedOffset')
 CHECK_KEYS = ('minMatchedShare', 'maxClipped', 'maxRmsUm')
 
@@ -82,7 +82,9 @@ class McsCmd(object):
         self.geometrySet = False
         self.geomFile = None
 
-        self.homeReference = None
+        # frame of self.mmCentroids, None unless they come from a frame identified without error
+        self.lastFrameId = None
+        self.homeReferenceFrameId = None
 
         self.fids = None
         self.fidsGood = None
@@ -109,7 +111,7 @@ class McsCmd(object):
             ('expose', '@(dark|flat) <expTime> [<frameId>]', self.expose),
             ('expose',
                 'object <expTime> [<frameId>] [@noCentroid] [@doCentroid] [@doFibreID] [@doPhot] '
-                '[@newField] [@homeReference] [<rerunFrameId>]', self.expose),
+                '[@newField] [<rerunFrameId>]', self.expose),
             ('biaControl', '@(on|off)', self.biaControl),
             ('runCentroid', '[@newTable]', self.runCentroid),
             #('runFibreID', '[@newTable]', self.runFibreID),
@@ -126,7 +128,7 @@ class McsCmd(object):
             ('resetPosition', '', self.resetPosition),
             ('setGeometryFile', '<geomFile>', self.setGeometryFile),
             ('setDb', '[<hostname>] [<username>] [<port>] [<db>]', self.setDb),
-            ('homeReference', '[@refresh]', self.homeReferenceStatus),
+            ('homeReference', '[@refresh] [@reset] [<frameId>]', self.homeReferenceStatus),
         ]
 
         # Define typed command arguments for the above commands.
@@ -650,11 +652,10 @@ class McsCmd(object):
          - take image (or read from disk)
          - if noCentroids not set, do cetnroiding, write to database
          - if doFibreID set, do transformations, fibre identification, write to DB
-         - if homeReference is also set, the frame is a cobraHome: identify it by the calibration
-           model's FIBER_REFERENCE and record it as the home reference when it passes the checks
         """
 
         cmdKeys = cmd.cmd.keywords
+        self.lastFrameId = None
 
         # Switch from default no centroids to default do centroids
         noCentroidArg = 'noCentroid' in cmdKeys
@@ -672,7 +673,6 @@ class McsCmd(object):
 
         doFibreID = 'doFibreID' in cmdKeys
         newField = 'newField' in cmdKeys
-        homeReference = 'homeReference' in cmdKeys
 
 
         cmd.inform(f'text="doCentroid= {doCentroid} doFibreID = {doFibreID} doPhot = {self.doPhot}')
@@ -680,9 +680,6 @@ class McsCmd(object):
         # fibre identification matches the centroids of this frame, which noCentroid skips.
         if doFibreID and not doCentroid:
             cmd.fail('text="doFibreID needs this frame\'s centroids: drop noCentroid"')
-            return
-        if homeReference and not doFibreID:
-            cmd.fail('text="homeReference needs doFibreID"')
             return
 
         if 'rerunFrameId' in cmdKeys:
@@ -783,7 +780,7 @@ class McsCmd(object):
         # then fails the command.
         try:
             if doFibreID:
-                self.identifyFibres(cmd, frameId, zenithAngle, insRot, homeReference=homeReference)
+                self.identifyFibres(cmd, frameId, zenithAngle, insRot)
         finally:
             cmd.inform(f'frameId={frameId}; filename={filename}')
             if rerunFrameId is None:
@@ -791,7 +788,7 @@ class McsCmd(object):
 
         cmd.finish('text="expose command finished"')
 
-    def identifyFibres(self, cmd, frameId, zenithAngle, insRot, homeReference=False):
+    def identifyFibres(self, cmd, frameId, zenithAngle, insRot):
         """Establish the MCS-to-PFI transform and match the frame's spots to cobras.
 
         Parameters
@@ -800,9 +797,6 @@ class McsCmd(object):
         frameId : `int`
         zenithAngle, insRot : `float`
             Telescope zenith angle and instrument rotation for the frame, degrees.
-        homeReference : `bool`
-            The frame is a cobraHome: identified by reference (`identifyHome`), by the regular
-            identification if that fails.
         """
         cmd.inform(f'text="zenith angle={zenithAngle}"')
         cmd.inform(f'text="instrument rotation={insRot}"')
@@ -813,146 +807,111 @@ class McsCmd(object):
             self.adjacentCobras = mcsTools.makeAdjacentList(self.centrePos, self.armLength)
             cmd.inform('text="made adjacent lists"')
 
-        if homeReference and self.identifyHome(cmd, frameId):
-            return
-        if frameId % 100 == 0:
-            self._warnIfHomeReferenceOld(cmd, frameId)
-
         self.fibreID(cmd, frameId, zenithAngle, insRot)
+        self.lastFrameId = frameId
 
     def _homeReferenceConfig(self):
         config = dict(HOME_REFERENCE_DEFAULTS)
         config.update(self.actor.actorConfig.get('homeReference') or {})
         return config
 
-    def refreshHomeReference(self, cmd):
-        """Read the latest validated home reference of the model; the parked cobras are then matched
-        against their position in it (their Geometry_center without one)."""
-        if self.homeReference is None:
-            self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel)
-            cmd.warn(f'text="no home reference: {len(self.parkedIds)} parked cobras matched at their '
-                     f'Geometry_center"')
-            return
-        try:
-            frameId = self.homeReference.refresh(self.connectToDB(cmd))
-        except Exception as e:
-            cmd.warn(f'text="home reference not read: {e}"')
-            frameId = None
-        self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel,
-                                                                positions=self.homeReference.parkedPositions())
-        where = f'its frame {frameId}' if frameId else 'their Geometry_center'
-        cmd.inform(f'text="home reference of {self.homeReference.name}: {frameId or "none"}; '
-                   f'{len(self.parkedIds)} parked cobras matched at {where}"')
-
     def homeReferenceStatus(self, cmd):
-        """Report the home reference in use; with refresh, read the latest validated one first."""
-        self.getGeometry(cmd)
-        if 'refresh' in cmd.cmd.keywords:
-            self.refreshHomeReference(cmd)
-        ref = self.homeReference
-        if ref is None or ref.frameId is None:
-            cmd.finish(f'text="no home reference in use: {len(self.parkedIds)} parked cobras at their '
-                       f'Geometry_center"')
-            return
-        cmd.finish(f'text="home reference of {ref.name}: frame {ref.frameId} taken {ref.takenAt}; '
-                   f'{len(self.parkedIds)} parked cobras"')
+        """Report the frame of the calibration model.
 
-    def _warnIfHomeReferenceOld(self, cmd, frameId):
-        maxAge = datetime.timedelta(days=self._homeReferenceConfig()['maxAgeDays'])
-        if self.homeReference is None or self.homeReference.takenAt is None:
-            cmd.warn(f'text="no home reference for {getattr(self.homeReference, "name", None)}"')
-            return
-        try:
-            now = self.connectToDB(cmd).query_scalar('SELECT taken_at FROM mcs_exposure '
-                                                     'WHERE mcs_frame_id = :frameId',
-                                                     params=dict(frameId=int(frameId)))
-            age = self.homeReference.age(pd.Timestamp(now))
-        except Exception as e:
-            cmd.warn(f'text="age of the home reference not known: {e}"')
-            return
-        if age > maxAge:
-            cmd.warn(f'text="home reference {self.homeReference.frameId} is {age} old"')
-
-    def identifyHome(self, cmd, frameId):
-        """Identify a cobraHome frame by the model's FIBER_REFERENCE and write its cobra_match.
-
-        The frame is recorded in mcs_home_reference whether it passes the checks or not; when it
-        passes, it becomes the home reference.
-
-        Returns
-        -------
-        `bool`, whether the frame passed and its matches were written.
+        With refresh frameId=N, make frame N the home reference (`setHomeReference`), failing if it is not one;
+        with reset, return the model to the XML frame (`resetHomeReference`).
         """
+        self.getGeometry(cmd)
+        cmdKeys = cmd.cmd.keywords
+        if 'reset' in cmdKeys:
+            self.resetHomeReference(cmd)
+        elif 'refresh' in cmdKeys:
+            if 'frameId' not in cmdKeys:
+                cmd.fail('text="homeReference refresh needs frameId"')
+                return
+            frameId = int(cmdKeys['frameId'].values[0])
+            try:
+                self.setHomeReference(cmd, frameId)
+            except Exception as e:
+                reason = str(e).replace('"', "'")
+                cmd.fail(f'text="frame {frameId} not a home reference: {reason}"')
+                return
+        where = ('the XML frame' if self.homeReferenceFrameId is None else
+                 f'the frame of home reference {self.homeReferenceFrameId}')
+        cmd.finish(f'text="model in {where}; {len(self.parkedIds)} parked cobras"')
+
+    def setHomeReference(self, cmd, frameId):
+        """Make frame `frameId`, the last one identified, the home reference.
+
+        The frame is identified by the calibration model's FIBER_REFERENCE (`ics.cobraCharmer.homeReference.identify`)
+        and recorded in mcs_home_reference; when it passes the checks, the model is carried into its frame and the
+        parked cobras are matched where it found them.
+
+        Raises
+        ------
+        `ValueError` with the reasons the frame is not a home reference; the model is then in the XML frame.
+        """
+        if frameId != self.lastFrameId:
+            raise ValueError(f'the last frame identified is {self.lastFrameId}')
+        self.resetHomeReference(cmd)
         config = self._homeReferenceConfig()
-        mm = np.copy(self.centroids)
-        mm[:, 1], mm[:, 2] = self.pfiTrans.mcsToPfi(self.centroids[:, 1], self.centroids[:, 2])
-        spots = mm[:, 1] + 1j * mm[:, 2]
-        fidPos = self.fids.x_mm.to_numpy() + 1j * self.fids.y_mm.to_numpy()
-        fidPos = fidPos[np.isfinite(fidPos)]
-        # as fibreId: a spot within 1 mm of a fiducial is the fiducial's
-        notFid = np.array([np.min(np.abs(fidPos - z)) >= 1.0 for z in spots]) if len(fidPos) else \
-            np.ones(len(spots), dtype=bool)
-        mm = mm[notFid]
-
-        if self.homeReference is None:
-            cmd.warn('text="no home reference model: regular identification"')
-            return False
-        try:
-            ident = homeRef.identify(self.calibModel, spots[notFid], initial=self.homeReference.transform,
-                                     **{k: config[k] for k in IDENTIFY_KEYS if k in config})
-        except Exception as e:
-            cmd.warn(f'text="identification by reference failed: {e}; regular identification"')
-            return False
-
-        failures = ident.failures(**{k: config[k] for k in CHECK_KEYS if k in config})
+        spots = self._cobraSpots()
+        ident = homeRef.identify(self.calibModel, spots, **{k: config[k] for k in IDENTIFY_KEYS if k in config})
         notOk = (self.calibModel.status & self.calibModel.COBRA_OK_MASK) == 0
-        cmd.inform(f'text="by reference: {ident.nMatched}/{ident.nWorking} working cobras matched, '
+        cmd.inform(f'text="frame {frameId} by reference: {ident.nMatched}/{ident.nWorking} working cobras matched, '
                    f'{ident.nClipped} clipped, rms {ident.rmsUm:.1f} um, {ident.nLeftover} within reach, '
                    f'{ident.nSpotsLeft} spots left; non-working cobras matched to their reference '
-                   f'{int((notOk & (ident.stage == 1)).sum())}, within reach {int((notOk & (ident.stage == 2)).sum())}"')
-        db = self.connectToDB(cmd)
-        if failures:
-            cmd.warn(f'text="frame {frameId} not a home reference: {"; ".join(failures)}; '
-                     f'regular identification"')
-            self._writeHomeReference(cmd, db, ident, frameId, validated=False)
-            return False
+                   f'{int((notOk & (ident.stage == 1)).sum())}, within reach '
+                   f'{int((notOk & (ident.stage == 2)).sum())}"')
 
-        isCommanded = self._writeFakeTargets(cmd, db, frameId)
-        cobraMatch = mcsTools.homeMatches(ident, mm, self.dotPos)
-        dbTools.writeMatchesToDB(db, cobraMatch, int(frameId))
-        cmd.inform('text="wrote matched cobras to database"')
-        self._writeHomeReference(cmd, db, ident, frameId, validated=True)
-        self.prevPos = cobraMatch[:, [0, 2, 3]]
-        if not isCommanded:
-            dbTools.writeFakeMoveToDB(db, int(frameId))
-            cmd.inform('text="wrote fake cobra move to DB"')
-
-        self.refreshHomeReference(cmd)
-        return True
-
-    def _writeHomeReference(self, cmd, db, ident, frameId, *, validated):
+        reasons = ident.failures(**{k: config[k] for k in CHECK_KEYS if k in config})
+        if not reasons:
+            try:
+                self.calibModel.setHomeReference(ident.transform)
+            except ValueError as e:
+                reasons.append(str(e))
+        row = ident.row(frameId, homeRef.calibModelName(self.calibModel), validated=not reasons)
         try:
-            db.insert_kw('mcs_home_reference', **ident.row(frameId, self.homeReference.name, validated=validated))
-        except Exception as e:
-            cmd.warn(f'text="mcs_home_reference not written: {e}"')
+            self.connectToDB(cmd).insert_kw('mcs_home_reference', **row)
+        except Exception:
+            self.calibModel.resetHomeReference()
+            raise
+        if reasons:
+            raise ValueError('; '.join(reasons))
 
-    def _writeFakeTargets(self, cmd, db, frameId):
-        """Write fake targets for a frame without commanded ones: the previous positions under
-        fMethod=previous, else the centres, the parked cobras where they are parked.
+        positions = homeRef.parkedPositions(self.calibModel, ident, spots)
+        self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel, positions=positions)
+        self.homeReferenceFrameId = frameId
+        self.geometryFromModel(cmd)
+        cmd.inform(f'text="model carried into the frame of home reference {frameId}"')
 
-        Returns
-        -------
-        `bool`, whether the frame has commanded targets.
-        """
-        if len(dbTools.loadTargetsFromDB(db, int(frameId))) > 0:
-            return True
-        if self.fMethod == 'previous' and self.prevPos is not None:
-            fakeTargets = self.prevPos[:, 1] + self.prevPos[:, 2] * 1j
-        else:
-            fakeTargets = self.calibModel.centers.copy()
-        fakeTargets[self.parkedIds - 1] = self.parkedPos
-        dbTools.writeFakeTargetToDB(db, fakeTargets, int(frameId))
-        return False
+    def resetHomeReference(self, cmd):
+        """Return the calibration model to the XML frame; the parked cobras are then matched at their
+        Geometry_center."""
+        self.calibModel.resetHomeReference()
+        self.homeReferenceFrameId = None
+        self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel)
+        self.geometryFromModel(cmd)
+
+    def _cobraSpots(self):
+        """The spots of the last frame identified (complex mm), those of the fiducial fibres left out."""
+        spots = self.mmCentroids[:, 1] + 1j * self.mmCentroids[:, 2]
+        fidPos = self.fids.x_mm.to_numpy() + 1j * self.fids.y_mm.to_numpy()
+        fidPos = fidPos[np.isfinite(fidPos)]
+        if not len(fidPos):
+            return spots
+        # as fibreId: a spot within 1 mm of a fiducial is the fiducial's
+        return spots[np.abs(spots[:, None] - fidPos[None, :]).min(axis=1) >= 1.0]
+
+    def geometryFromModel(self, cmd):
+        """Set the centres, arm lengths and dots used by the identification from the calibration model, in
+        the frame of its geometry."""
+        dots = self.butler.get("black_dots", moduleName="ALL", version="")
+        self.centrePos, self.armLength, self.dotPos, self.goodIdx, _ = mcsTools.readCobraGeometry(self.calibModel,
+                                                                                                 dots)
+        dotPos = self.calibModel.toCurrentFrame(self.dotPos[:, 1] + 1j * self.dotPos[:, 2])
+        self.dotPos[:, 1], self.dotPos[:, 2] = dotPos.real, dotPos.imag
+        self.adjacentCobras = None
 
     def dumpCentroidtoDB(self, cmd, frameId):
         """Connect to database and return json string to an attribute."""
@@ -1041,14 +1000,11 @@ class McsCmd(object):
         cmd.inform(f'text="loading XML from butler"')
         cmd.inform(f'text="loading DOT location from butler"')
         self.centrePos, self.armLength, self.dotPos, self.goodIdx, self.calibModel = mcsTools.readCobraGeometry(pfi, dots)
+        self.parkedIds, self.parkedPos = mcsTools.parkedTargets(self.calibModel)
+        self.homeReferenceFrameId = None
         self.invisible = mcsTools.invisibleCobras(self.calibModel)
-        cmd.inform(f'text="{int(self.invisible.sum())} invisible cobras left out of the matching"')
-        try:
-            self.homeReference = homeRef.HomeReference(self.calibModel)
-        except Exception as e:
-            cmd.warn(f'text="no home reference for this model: {e}"')
-            self.homeReference = None
-        self.refreshHomeReference(cmd)
+        cmd.inform(f'text="{len(self.parkedIds)} parked cobras matched against their Geometry_center; '
+                   f'{int(self.invisible.sum())} invisible cobras left out of the matching"')
 
         # not used anymore.
         # fids = self.butler.get('fiducials')
@@ -1239,27 +1195,43 @@ class McsCmd(object):
         self.mmCentroids[:,1], self.mmCentroids[:,2] = self.pfiTrans.mcsToPfi(self.centroids[:,1],
                                                                               self.centroids[:,2])
         # a frame with targets in cobra_target is matched against them; any other one against
-        # the fake targets of _writeFakeTargets.
-        isCommanded = self._writeFakeTargets(cmd, db, frameId)
+        # fake targets written here: the previous positions under fMethod=previous, else the centres,
+        # with the parked cobras where they are parked in both cases.
+        isCommanded = len(dbTools.loadTargetsFromDB(db, int(frameId))) > 0
         fMethod = 'target' if isCommanded else self.fMethod
 
         if isCommanded and self.fMethod == 'previous':
             cmd.warn(f'text="fMethod=previous ignored: frame {frameId} has commanded targets"')
+
+        if not isCommanded:
+            if self.fMethod == 'previous' and self.prevPos is not None:
+                fakeTargets = self.prevPos[:, 1] + self.prevPos[:, 2] * 1j
+            else:
+                fakeTargets = self.calibModel.centers.copy()
+            fakeTargets[self.parkedIds - 1] = self.parkedPos
+            dbTools.writeFakeTargetToDB(db, fakeTargets, int(frameId))
 
         # a broken cobra's target is where its fibre is parked, whatever cobra_target holds for it
         tarPos, nParked = mcsTools.withParkedTargets(dbTools.loadTargetsFromDB(db, int(frameId)),
                                                      self.parkedIds, self.parkedPos)
         cmd.debug(f'text="{nParked} parked cobras targeted where they are parked"')
 
-
         # do the identification
         cmd.inform(f'text="Starting Fiber ID"')
         t0 = time.time()
-        cobraMatch, nAmbiguous, nKept = mcsTools.fibreIdKeepingParked(
-            self.mmCentroids, self.centrePos, self.armLength, tarPos, self.fids, self.dotPos, self.goodIdx,
-            self.adjacentCobras, fMethod, self.parkedIds, self.parkedPos,
-            self._homeReferenceConfig()['parkedRadius'], invisible=self.invisible)
-        cmd.debug(f'text="{nKept} parked cobras kept the spot at their parked position"')
+        if self.homeReferenceFrameId is None:
+            cobraMatch, unaPoints, nAmbiguous = mcsTools.fibreId(self.mmCentroids, self.centrePos,
+                                                                 self.armLength, tarPos,
+                                                                 self.fids, self.dotPos,
+                                                                 self.goodIdx, self.adjacentCobras,
+                                                                 fMethod, invisible=self.invisible)
+        else:
+            # in the frame of a home reference, a parked cobra keeps the spot where the reference found it
+            cobraMatch, nAmbiguous, nKept = mcsTools.fibreIdKeepingParked(
+                self.mmCentroids, self.centrePos, self.armLength, tarPos, self.fids, self.dotPos, self.goodIdx,
+                self.adjacentCobras, fMethod, self.parkedIds, self.parkedPos,
+                self._homeReferenceConfig()['parkedRadius'], invisible=self.invisible)
+            cmd.debug(f'text="{nKept} parked cobras kept the spot at their parked position"')
 
         # cobras left with several candidate spots: the input is very unexpected, such as
         # targets outside the patrol region.

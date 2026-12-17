@@ -219,15 +219,6 @@ class ParkedReservationTestCase(unittest.TestCase):
         np.testing.assert_array_equal(positions, [5 + 5j])
 
 
-class HomeMatchesTestCase(unittest.TestCase):
-
-    def testRows(self):
-        ident = type('Ident', (), dict(spotIndex=np.array([1, -1, 0])))
-        centroids = np.array([[200, 1., 2.], [201, 3., 4.]])
-        dotPos = np.array([[0, 10., 10., 1.], [1, 20., 20., 1.], [2, 30., 30., 1.]])
-        rows = mcsRoutines.homeMatches(ident, centroids, dotPos)
-        np.testing.assert_array_equal(rows, [[1, 201, 3., 4., 1], [2, -1, 20., 20., 2], [3, 200, 1., 2., 1]])
-
 
 if __name__ == '__main__':
     unittest.main()
