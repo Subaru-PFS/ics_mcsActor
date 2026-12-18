@@ -2,6 +2,7 @@
 
 Run on the instdata calibration model, with the database, the butler and the command faked.
 """
+import logging
 import os
 import pathlib
 import sys
@@ -79,6 +80,7 @@ class HomeReferenceFrameTestCase(unittest.TestCase):
     def setUp(self):
         mcs = McsCmd.__new__(McsCmd)
         mcs.actor = types.SimpleNamespace(actorConfig={})
+        mcs.logger = logging.getLogger('test')
         mcs.calibModel = self.model
         mcs.geometrySet = True
         mcs.butler = types.SimpleNamespace(get=lambda *args, **kwargs: self.dots)
@@ -172,6 +174,7 @@ class HomeReferenceFrameTestCase(unittest.TestCase):
             return np.zeros((n, 4)), 0, 0
 
         self.mcs.centroids = np.zeros((3, 3))
+        self.mcs.spotFlags = np.zeros(len(self.mcs.centroids), dtype=int)
         self.mcs.pfiTrans = types.SimpleNamespace(mcsToPfi=lambda x, y: (x, y))
         self.mcs.fMethod = 'target'
         self.mcs.prevPos = None

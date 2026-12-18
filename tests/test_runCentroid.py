@@ -9,6 +9,8 @@ import numpy as np
 import mcsActor.Commands.McsCmd as McsCmd
 import mcsActor.mcsRoutines.mcsRoutines as mcsRoutines
 import mcsActor.mcsRoutines.spotMeasurement as spotMeasurement
+from pfs.utils.datamodel.mcs import MCSSpotFlags
+from test_saturation import CONFIG as SATURATION
 from test_spotMeasurement import CENT_PARMS, SHAPE, addSpots, gridPositions
 
 
@@ -42,6 +44,9 @@ class FakeCmd:
 
     def isAlive(self):
         return not self.failed()
+
+    def diag(self, text):
+        self._reply('diag', text)
 
 
 def runCentroid(image, cameraName, *, findThresh=None, centThresh=None, avBack=None):
@@ -143,7 +148,7 @@ class WritersTestCase(unittest.TestCase):
             self.assertEqual(db.rows['mcs_exposure']['measurement_algorithm'], label)
 
     def testColumns(self):
-        """mcs_data gets each column of the spots where it belongs, and the row of spot_id -1."""
+        """mcs_data gets each column of the spots where it belongs, their flags, and the row of spot_id -1."""
         rng = np.random.default_rng(seed=5)
         image = np.rint(1795 + rng.normal(loc=0, scale=5.0, size=SHAPE)).astype('<i4')
         addSpots(image, gridPositions(seed=5))
@@ -151,7 +156,8 @@ class WritersTestCase(unittest.TestCase):
         points, levels = spotMeasurement.measureSpots(image, CENT_PARMS)
         db = FakeDb()
         owner = types.SimpleNamespace(connectToDB=lambda cmd: db)
-        McsCmd.McsCmd._writeCentroids(owner, points, 1527250000, 1)
+        flags = np.arange(len(points), dtype='i4') % 16
+        McsCmd.McsCmd._writeCentroids(owner, points, flags, 1527250000, 1)
         frame = db.rows['mcs_data']
 
         self.assertEqual(len(frame), len(points) + 1)
@@ -162,6 +168,8 @@ class WritersTestCase(unittest.TestCase):
                           ('mcs_second_moment_xy_pix', 5), ('bgvalue', 6), ('peakvalue', 7), ('flux', 8),
                           ('fluxerr', 9)):
             np.testing.assert_array_equal(written[column].to_numpy(dtype=float), points[:, k], err_msg=column)
+        np.testing.assert_array_equal(written['flags'].to_numpy(), flags)
+        self.assertEqual(frame['flags'].iloc[-1], int(MCSSpotFlags.NO_SAT_CHECK))
 
 
 class Keywords(list):
@@ -180,7 +188,7 @@ class ExposeTestCase(unittest.TestCase):
 
     def testBenchCamera(self):
         """The bench camera's thresholds are computed from findSigma on the first frame, and its spots are
-        measured with them."""
+        measured with them; its saturation is not measured, and that is no warning."""
         rng = np.random.default_rng(seed=5)
         image = np.rint(1795 + rng.normal(loc=0, scale=5.0, size=(1400, 1400))).astype('<i4')
         xs, ys = np.meshgrid(np.arange(100, 1300, step=120), np.arange(100, 1300, step=120))
@@ -190,14 +198,17 @@ class ExposeTestCase(unittest.TestCase):
         owner = types.SimpleNamespace(
             expTime=4800.0, prevExpTime=4800.0, findThresh=None, centThresh=None, avBack=None, centroids=None,
             nCentroid=None, centParms={**CENT_PARMS, 'threshSigma': 4}, rotCent=(700.0, 700.0),
-            actor=types.SimpleNamespace(cameraName='rmod_71m',
+            actor=types.SimpleNamespace(cameraName='rmod_71m', actorConfig=dict(saturation=SATURATION),
                                         camera=types.SimpleNamespace(setExposureTime=lambda cmd, expTime: None)),
             _doExpose=lambda cmd, expTime, expType, frameId: (dict(filename='PFSC15272500.fits'), None, image),
             handleTelescopeGeometry=lambda cmd, filename, frameId, expTime: None,
             connectToDB=lambda cmd: None, getGeometry=lambda cmd: None, setCentroidParams=lambda cmd: None,
-            dumpCentroidtoDB=lambda cmd, frameId: None, writeFITS=lambda fileIds, hdr, image, cmd: None)
+            dumpCentroidtoDB=lambda cmd, frameId, spotFlags: None,
+            writeFITS=lambda fileIds, hdr, image, cmd, saturated: None)
         owner.calcThresh = lambda *args: McsCmd.McsCmd.calcThresh(owner, *args)
         owner.runCentroid = lambda *args: McsCmd.McsCmd.runCentroid(owner, *args)
+        owner.measureSaturation = lambda *args: McsCmd.McsCmd.measureSaturation(owner, *args)
+        owner.flagSaturatedSpots = lambda *args: McsCmd.McsCmd.flagSaturatedSpots(owner, *args)
         cmd = FakeCmd()
         cmd.cmd.keywords = Keywords([types.SimpleNamespace(name='object', values=[]),
                                      types.SimpleNamespace(name='expTime', values=[4.8])])
@@ -211,6 +222,8 @@ class ExposeTestCase(unittest.TestCase):
         np.testing.assert_array_equal(owner.centroids,
                                       spotMeasurement.measureSpotsAsIs(image, CENT_PARMS, *thresholds))
         self.assertEqual(owner.nCentroid, len(positions))
+        self.assertEqual(owner.spotFlags.tolist(), [int(MCSSpotFlags.NO_SAT_CHECK)] * len(positions))
+        self.assertEqual([text for level, text in cmd.replies if level == 'warn'], [])
 
     def testNoCentroidAfterSpots(self):
         """A frame taken with noCentroid writes no spots of the frame before it into its SPOTS table."""
@@ -218,12 +231,14 @@ class ExposeTestCase(unittest.TestCase):
         spots = []
         owner = types.SimpleNamespace(
             expTime=1000.0, centroids=np.ones((5, len(spotMeasurement.SPOT_COLUMNS))),
-            actor=types.SimpleNamespace(camera=types.SimpleNamespace(setExposureTime=lambda cmd, expTime: None)),
+            actor=types.SimpleNamespace(camera=types.SimpleNamespace(setExposureTime=lambda cmd, expTime: None),
+                                        actorConfig=dict(saturation=SATURATION)),
             _doExpose=lambda cmd, expTime, expType, frameId: (dict(filename='PFSC15272501.fits'), None, image),
             handleTelescopeGeometry=lambda cmd, filename, frameId, expTime: None,
             connectToDB=lambda cmd: None, getGeometry=lambda cmd: None)
-        owner.writeFITS = lambda fileIds, hdr, image, cmd: spots.append(
+        owner.writeFITS = lambda fileIds, hdr, image, cmd, saturated: spots.append(
             len(McsCmd.McsCmd._makeSpotHDU(owner, cmd).data))
+        owner.measureSaturation = lambda *args: McsCmd.McsCmd.measureSaturation(owner, *args)
         cmd = FakeCmd()
         cmd.cmd.keywords = Keywords([types.SimpleNamespace(name='object', values=[]),
                                      types.SimpleNamespace(name='expTime', values=[1.0]),
