@@ -232,7 +232,7 @@ def runCentroid(visit):
            centParms['nmin'], centParms['maxIt'], 0)
 
     centroids = np.frombuffer(a, dtype='<f8')
-    centroids = np.reshape(centroids, (len(centroids)//7, 7))
+    centroids = np.reshape(centroids, (len(centroids)//8, 8))
     t1 = time.time()
 
     print(f'Time = {t1 - t0}')

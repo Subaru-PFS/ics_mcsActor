@@ -77,6 +77,7 @@ typedef struct centroids
   double peak;
   double xy;
   double back;
+  double flux;
 
 } centroids;
 

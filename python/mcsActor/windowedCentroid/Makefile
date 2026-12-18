@@ -8,7 +8,7 @@ CFLAGS = -Wall -fPIC -g
 default: $(TARGET)
 all: default
 
-SOURCES = centroid_win.c newCentroid.c test_centroid.c fitswrappers.c
+SOURCES = centroid_win.c newCentroid.c background.c test_centroid.c fitswrappers.c
 OBJECTS = $(SOURCES:.c=.o)
 HEADERS = $(wildcard *.h)
 

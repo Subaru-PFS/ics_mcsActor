@@ -12,7 +12,7 @@ setup(
     name='centroid',
     ext_modules=[
         Extension('centroid',
-                  sources=['centroid_wrapper.pyx', "centroid_win.c", "newCentroid.c"],
+                  sources=['centroid_wrapper.pyx', "centroid_win.c", "newCentroid.c", "background.c"],
                   include_dirs=[np.get_include()])
     ],
     cmdclass={'build_ext': build_ext}
